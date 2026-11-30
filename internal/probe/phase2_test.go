@@ -55,7 +55,7 @@ func TestQualityThrottlePausesWholeRun(t *testing.T) {
 				if peak.Load() != 3 || afterPeak.Load() != 2 {
 					t.Errorf("concurrency before/after throttle: %d/%d", peak.Load(), afterPeak.Load())
 				}
-				if report.StopReason != "" || *report.Availability != (Availability{SentQuestions: 38, FirstUsable: 35, FinalUsable: 38, Sends: 41}) {
+				if report.StopReason != "" || *report.Availability != (Availability{SentQuestions: 68, FirstUsable: 65, FinalUsable: 68, Sends: 71}) {
 					t.Fatalf("stop=%q availability=%+v", report.StopReason, report.Availability)
 				}
 			})

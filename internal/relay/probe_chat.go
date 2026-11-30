@@ -214,6 +214,9 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 				}
 				break
 			}
+			if c.FirstEventMS == 0 {
+				c.FirstEventMS = max(int(time.Since(start).Milliseconds()), 1)
+			}
 			c.Events++
 			if string(ev.Data) == "[DONE]" {
 				c.Done = true

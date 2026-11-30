@@ -184,7 +184,11 @@ func (p *plan) buildProtocolQuality() {
 		Tools: []map[string]any{{"name": p.newToolName(), "description": "Get the current weather for a city.",
 			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}, "required": []string{"city"}}}}})
 	p.buildInstructions()
-	p.add(p.needle("", 24))
+	p.buildLongOutputs()
+	p.add(Request{Item: "reasoning_off", Session: Sessions + 102, Prompt: strings.TrimSpace(p.suffix), Effort: "none", MaxTokens: 1024})
+	needle := p.needle("", 24)
+	needle.Session = Sessions + 100
+	p.add(needle)
 	p.cacheChain(24)
 }
 

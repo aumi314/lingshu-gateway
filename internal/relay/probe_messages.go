@@ -83,7 +83,9 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	messages = append(messages, map[string]any{"role": "user", "content": content})
 	body := map[string]any{"model": upstreamModel, "max_tokens": maxTokens, "stream": true, "system": system,
 		"messages": messages, "metadata": map[string]any{"user_id": string(userID)}}
-	if req.Effort != "" {
+	if req.Effort == "none" {
+		body["thinking"] = map[string]any{"type": "disabled"}
+	} else if req.Effort != "" {
 		body["thinking"] = map[string]any{"type": "adaptive"}
 		body["output_config"] = map[string]any{"effort": req.Effort}
 	}
@@ -148,7 +150,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	}
 
 	quality := req.DisguiseSet && req.FullDisguise
-	qualityReasoning := req.Item == "reasoning" && quality
+	qualityReasoning := (req.Item == "reasoning" || req.Item == "reasoning_off") && quality
 	type thinkingDetails struct {
 		ThinkingTokens *int64 `json:"thinking_tokens"`
 	}
@@ -264,6 +266,9 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 				}
 				break
 			}
+			if c.FirstEventMS == 0 {
+				c.FirstEventMS = max(int(time.Since(start).Milliseconds()), 1)
+			}
 			c.Events++
 			tracker.ObserveEvent(ev.Data)
 			parse(ev.Data)
@@ -298,7 +303,8 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 				c.ID, c.Model, c.FinishReason = body.ID, body.Model, body.StopReason
 				for _, content := range body.Content {
 					switch content.Type {
-					case "thinking":
+					case "thinking", "redacted_thinking":
+						c.ThinkingBlocks++
 						if content.Signature != "" {
 							c.SignedThinking++
 						}
@@ -312,7 +318,8 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	c.Text = text.String()
 	for _, b := range blocks {
 		switch b.kind {
-		case "thinking":
+		case "thinking", "redacted_thinking":
+			c.ThinkingBlocks++
 			if b.signature != "" {
 				c.SignedThinking++
 			}

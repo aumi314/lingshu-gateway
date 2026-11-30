@@ -42,14 +42,20 @@ func qualityInjection(calls []Call, spec Spec) Item {
 	}
 
 	valid := []int64{}
+	groups := map[string][]int64{}
 	excluded := []map[string]any{}
 	for _, call := range calls {
-		if call.Item != "tokens" && call.Item != "anchor" {
+		if call.Item != "tokens" && call.Item != "anchor" && call.Item != "mix_anchor" {
 			continue
 		}
 		issue := qualityCallIssue(call)
 		if issue == "" && call.InputReported && call.InputTokens > 0 {
 			valid = append(valid, call.InputTokens)
+			label := call.Model
+			if label == "" {
+				label = "未上报"
+			}
+			groups[label] = append(groups[label], call.InputTokens)
 			continue
 		}
 		excluded = append(excluded, map[string]any{
@@ -71,6 +77,9 @@ func qualityInjection(calls []Call, spec Spec) Item {
 	median := qualityMedianInt64(valid)
 	it.Details["anchor_tokens"] = valid
 	it.Details["median_input_tokens"] = median
+	sort.Slice(valid, func(i, j int) bool { return valid[i] < valid[j] })
+	it.Details["input_range"] = []int64{valid[0], valid[len(valid)-1]}
+	it.Details["model_groups"] = groups
 	base, calibrated := templateBases[spec.TemplateHash]
 	if !calibrated {
 		it.Status = Unknown
@@ -139,6 +148,11 @@ func qualityCache(calls []Call, isMessages bool) Item {
 		chainRows = append(chainRows, row)
 	}
 	it.Details["chain_rows"] = chainRows
+	for _, c := range calls {
+		if c.Item == "cache_control" {
+			it.Details["fresh_session_control"] = map[string]any{"input": c.InputTokens, "cached": c.CachedTokens, "input_reported": c.InputReported, "cache_reported": c.CacheReported, "issue": qualityCallIssue(c)}
+		}
+	}
 
 	cached, odd := 0, 0
 	for _, call := range calls {
@@ -169,6 +183,7 @@ func qualityCache(calls []Call, isMessages bool) Item {
 	prefixRates, inputShares := []float64{}, []float64{}
 	pairRows := []map[string]any{}
 	validPairs := 0
+	constantDeltas := map[int64]int{}
 	for index := 1; index < len(chain); index++ {
 		previous, current := chain[index-1], chain[index]
 		if qualityCallIssue(previous) != "" || qualityCallIssue(current) != "" || !previous.InputReported || !current.InputReported || !current.CacheReported {
@@ -179,6 +194,7 @@ func qualityCache(calls []Call, isMessages bool) Item {
 			continue
 		}
 		validPairs++
+		constantDeltas[current.CachedTokens-previous.InputTokens]++
 		prefix := float64(current.CachedTokens) / float64(previous.InputTokens) * 100
 		share := float64(current.CachedTokens) / float64(current.InputTokens) * 100
 		pairRows = append(pairRows, map[string]any{
@@ -198,6 +214,11 @@ func qualityCache(calls []Call, isMessages bool) Item {
 		}
 	}
 	it.Details["valid_pairs"] = validPairs
+	for delta, n := range constantDeltas {
+		if delta > 0 && n >= 3 {
+			signals = append(signals, fmt.Sprintf("%d 轮缓存报数恒等于上一轮输入 + %d；存在固定报数疑点", n, delta))
+		}
+	}
 	if !isMessages {
 		chainOdd := 0
 		for _, row := range pairRows {

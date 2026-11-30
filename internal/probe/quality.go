@@ -24,7 +24,17 @@ func reportBaselineID(spec Spec, baselines map[string]*Baseline) string {
 	if base == nil {
 		return "protocol:" + spec.Baseline
 	}
-	raw, _ := json.Marshal(base)
+	var raw []byte
+	if spec.Mode == ModeQuality {
+		data, _ := loadReasoningBank()
+		effort := "medium"
+		if IsProtocolModel(spec.Baseline) {
+			effort = "high"
+		}
+		raw, _ = json.Marshal([]any{base, data.selectBank(spec, effort)})
+	} else {
+		raw, _ = json.Marshal(base)
+	}
 	hash := sha256.Sum256(raw)
 	return fmt.Sprintf("%s@%x", spec.Baseline, hash[:6])
 }
@@ -67,6 +77,7 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *R
 	for _, item := range p.qualityReasoning(by["reasoning"], base) {
 		add(item)
 	}
+	add(p.qualityReasoningMode(by["reasoning_off"], anchors))
 	add(p.qualityInstruction(by["instruction"]))
 	answer, usage := p.qualityNeedle(by["needle"])
 	add(answer)
@@ -74,7 +85,14 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *R
 	r.Blocks[0].Verdict = qualityVerdict(r.Blocks[0].Items)
 	r.Verdict = r.Blocks[0].Verdict
 	add(qualityCache(calls, p.protocol))
-	add(qualityInjection(anchors, p.spec))
+	injection := qualityInjection(append(append([]Call{}, anchors...), by["mix_anchor"]...), p.spec)
+	if len(p.tokenNames) > 0 {
+		delta := p.judgeTokens(by["tokens"], base)
+		injection.Details["known_text_delta"] = delta.Details
+		injection.Details["known_text_delta_summary"] = delta.Summary
+	}
+	add(injection)
+	add(qualityOutputUsage(by["long_output"], p.protocol))
 	add(p.qualityTool(by["tool"]))
 	add(p.qualityProtocol(calls))
 	for _, item := range observe(qualityCompleted(calls), nil, nil, nil, nil) {
@@ -85,6 +103,12 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *R
 	var speed Item
 	r.Metrics, speed = qualityMetrics(calls, p.protocol)
 	add(speed)
+	ttftStatus := Info
+	if r.Metrics["ttft_samples"] == 0 || r.Metrics["long_ttft_samples"] == 0 {
+		ttftStatus = Unknown
+	}
+	add(Item{Key: "first_token", Status: ttftStatus, Summary: fmt.Sprintf("短题首字样本 %v，长题首字样本 %v；缺同条件官方基线", r.Metrics["ttft_samples"], r.Metrics["long_ttft_samples"]), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"]}})
+	r.QualityChecks = elevenChecks(r.Blocks)
 	return r
 }
 
@@ -100,7 +124,7 @@ func qualityCallIssue(c Call) string {
 		return c.FinishReason
 	}
 	switch c.Item {
-	case "reasoning", "instruction", "needle", "tool":
+	case "reasoning", "instruction", "needle", "tool", "long_output", "cache_control", "reasoning_off":
 		if clean(c.Text) == "" && len(c.ToolCalls) == 0 {
 			return "上游未返回作答内容"
 		}
@@ -168,7 +192,7 @@ func (p *plan) qualityNeedle(calls []Call) (Item, Item) {
 			missing = append(missing, fmt.Sprintf("第 %d 个（约 %d%% 处）", index+1, int(needleAt[index]*100)))
 		}
 	}
-	answer.Details = map[string]any{"codes": p.needleCodes, "answer": truncate(clean(c.Text), 200)}
+	answer.Details = map[string]any{"codes": p.needleCodes, "answer": truncate(clean(c.Text), 200), "missing": missing, "limit": "单次样本无法区分截断、压缩与模型漏看"}
 	if len(missing) > 0 {
 		answer.Status, answer.Summary = Fail, "漏答编号："+strings.Join(missing, "、")
 	} else {
@@ -223,7 +247,11 @@ func (p *plan) qualityProtocol(calls []Call) Item {
 		return p.judgeMessagesProtocol(completed)
 	}
 	missingID, missingUsage, incomplete := 0, 0, 0
+	var issues []map[string]any
 	for _, call := range completed {
+		if len(call.ProtocolIssues) > 0 {
+			issues = append(issues, map[string]any{"item": call.Item, "session": call.Session, "issues": call.ProtocolIssues})
+		}
 		if call.ID == "" {
 			missingID++
 		}
@@ -234,6 +262,9 @@ func (p *plan) qualityProtocol(calls []Call) Item {
 			incomplete++
 		}
 	}
+	if len(issues) > 0 {
+		return Item{Key: "protocol_format", Status: Warn, Summary: fmt.Sprintf("%d 个响应存在流式内容一致性问题", len(issues)), Details: map[string]any{"issues": issues, "missing_id": missingID, "missing_usage": missingUsage, "incomplete": incomplete}}
+	}
 	if missingID+missingUsage+incomplete > 0 {
 		return Item{Key: "protocol_format", Status: Warn, Summary: fmt.Sprintf("%d 个响应缺编号，%d 个缺用量，%d 个缺正常结束标记（共 %d 个）", missingID, missingUsage, incomplete, len(completed))}
 	}
@@ -241,64 +272,92 @@ func (p *plan) qualityProtocol(calls []Call) Item {
 }
 
 func qualityMetrics(calls []Call, messages bool) (map[string]any, Item) {
-	var input, output, cached, streamOut, streamMS int64
-	var first []int
-	short, speedSamples, failures, tokensSeen := 0, 0, 0, 0
-	thresholds := qualityRules["speed"].Thresholds
-	for _, call := range calls {
-		if call.Item == "tokens" {
+	var input, output, cached int64
+	var first, longFirst []int
+	var speed, publicSpeed []float64
+	var rows, shortRows []map[string]any
+	short, long, failures, tokensSeen, buffered := 0, 0, 0, 0, 0
+	for _, c := range calls {
+		if c.Item == "tokens" {
 			tokensSeen++
 		}
-		if qualityCallIssue(call) != "" {
+		if qualityCallIssue(c) != "" {
 			failures++
 			continue
 		}
-		input, output, cached = input+call.InputTokens, output+call.OutputTokens, cached+call.CachedTokens
-		switch call.Item {
+		input, output, cached = input+c.InputTokens, output+c.OutputTokens, cached+c.CachedTokens
+		switch c.Item {
 		case "tokens":
 			if tokensSeen > 3 {
 				continue
 			}
+			fallthrough
 		case "anchor", "instruction":
-		default:
-			continue
-		}
-		short++
-		if call.VisibleFirstMS <= 0 {
-			continue
-		}
-		first = append(first, call.VisibleFirstMS)
-		visible := call.OutputTokens - call.ReasoningTokens
-		elapsed := int64(call.VisibleLastMS - call.VisibleFirstMS)
-		if call.UsageReported && (call.ReasoningReported || messages && call.SignedThinking == 0) && visible >= thresholds["min_output_tokens"] &&
-			int64(call.VisibleEvents) >= thresholds["min_visible_events"] && elapsed >= thresholds["min_stream_ms"] {
-			streamOut += visible
-			streamMS += elapsed
-			speedSamples++
+			short++
+			shortRows = append(shortRows, map[string]any{"session": c.Session, "first_event_ms": c.FirstEventMS, "visible_first_ms": c.VisibleFirstMS, "effort_sent": reasoningEffort(c), "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported})
+			if c.VisibleFirstMS > 0 {
+				first = append(first, c.VisibleFirstMS)
+			}
+		case "long_output":
+			long++
+			row := map[string]any{"session": c.Session, "first_event_ms": c.FirstEventMS, "visible_first_ms": c.VisibleFirstMS, "visible_last_ms": c.VisibleLastMS, "visible_events": c.VisibleEvents, "visible_chars": c.VisibleChars, "first_chunk_chars": c.FirstVisibleChars, "effort_sent": c.EffortSent}
+			if c.VisibleFirstMS > 0 {
+				longFirst = append(longFirst, c.VisibleFirstMS)
+			}
+			if c.VisibleChars > 0 {
+				row["first_chunk_share"] = float64(c.FirstVisibleChars) / float64(c.VisibleChars)
+			}
+			elapsed := c.VisibleLastMS - c.VisibleFirstMS
+			if c.VisibleEvents >= 2 && elapsed >= 300 && c.VisibleChars > c.FirstVisibleChars {
+				rate := float64(c.VisibleChars-c.FirstVisibleChars) * 1000 / float64(elapsed)
+				speed = append(speed, rate)
+				row["chars_per_sec"] = rate
+				if !messages {
+					if v, ok := publicTextSpeed(c, elapsed); ok {
+						row["public_tokens_per_sec"] = v
+						row["public_tokenizer"] = "o200k_base"
+						publicSpeed = append(publicSpeed, v)
+					}
+				}
+			} else {
+				buffered++
+				row["speed_missing"] = "未观察到足够长的逐步正文输出"
+			}
+			rows = append(rows, row)
 		}
 	}
-	m := map[string]any{"requests": len(calls), "errors": failures, "input_tokens": input, "output_tokens": output, "cached_tokens": cached,
-		"ttft_samples": len(first), "output_tps_samples": speedSamples, "eligible_short_samples": short}
-	var ttftReason, tpsReason string
+	m := map[string]any{"requests": len(calls), "errors": failures, "input_tokens": input, "output_tokens": output, "cached_tokens": cached, "ttft_samples": len(first), "output_cps_samples": len(speed), "eligible_short_samples": short, "long_ttft_samples": len(longFirst)}
 	if len(first) > 0 {
 		m["first_token_ms"] = median(first)
-	} else if short == 0 {
-		ttftReason = "无已完成的白名单短题"
+		m["short_ttft_min_ms"], m["short_ttft_max_ms"] = minmax(first)
 	} else {
-		ttftReason = "白名单短题没有可见正文流事件"
+		m["ttft_missing_reason"] = "没有短题可见正文样本"
 	}
-	if streamMS > 0 {
-		m["tokens_per_sec"] = float64(int(float64(streamOut)/float64(streamMS)*10000)) / 10
-	} else if ttftReason != "" {
-		tpsReason = ttftReason
+	if len(longFirst) > 0 {
+		m["long_first_token_ms"] = median(longFirst)
+		m["long_ttft_min_ms"], m["long_ttft_max_ms"] = minmax(longFirst)
+	}
+	if len(speed) > 0 {
+		m["chars_per_sec"] = qualityMedianFloat(speed)
+		if len(publicSpeed) > 0 {
+			m["public_tokens_per_sec"] = qualityMedianFloat(publicSpeed)
+			m["public_tps_samples"] = len(publicSpeed)
+		}
 	} else {
-		tpsReason = fmt.Sprintf("没有上报可核验用量且达到 %d 正文 token、%d 个可见事件和 %d ms 正文时间窗的短题", thresholds["min_output_tokens"], thresholds["min_visible_events"], thresholds["min_stream_ms"])
+		m["output_cps_missing_reason"] = "长输出未观察到足够长的逐步正文输出"
 	}
-	if ttftReason != "" {
-		m["ttft_missing_reason"] = ttftReason
+	status := Info
+	if len(speed) == 0 {
+		status = Unknown
 	}
-	if tpsReason != "" {
-		m["output_tps_missing_reason"] = tpsReason
+	return m, Item{Key: "speed", Status: status, Summary: fmt.Sprintf("短题首字 %d/%d；长题首字 %d/%d，速度 %d/%d；%d 个未观察到足够逐步输出", len(first), short, len(longFirst), long, len(speed), long, buffered), Details: map[string]any{"long_outputs": rows, "short_samples": shortRows, "baseline": "缺同条件官方测速基线"}}
+}
+
+func minmax(v []int) (int, int) {
+	lo, hi := v[0], v[0]
+	for _, x := range v {
+		lo = min(lo, x)
+		hi = max(hi, x)
 	}
-	return m, Item{Key: "speed", Status: Info, Summary: fmt.Sprintf("白名单短题 %d 个；首字 %d 个样本，输出速度 %d 个样本", short, len(first), speedSamples)}
+	return lo, hi
 }

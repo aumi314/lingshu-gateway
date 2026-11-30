@@ -18,8 +18,8 @@ func TestQualityReasoningPlan(t *testing.T) {
 		model, effort string
 		counts        map[string]int
 	}{
-		{"gpt-6.1-sol", "medium", map[string]int{"recurrence_hard": 5, "subset_mod": 3, "lattice_hard": 2}},
-		{"claude-opus-5-5", "high", map[string]int{"recurrence_hard": 2, "subset_mod": 1, "lattice_hard": 1}},
+		{"gpt-6.1-sol", "medium", map[string]int{"recurrence_hard": 5}},
+		{"claude-opus-5-5", "high", map[string]int{"recurrence_hard": 5}},
 	} {
 		t.Run(test.model, func(t *testing.T) {
 			for seed := uint64(1); seed <= 40; seed++ {
@@ -39,7 +39,7 @@ func TestQualityReasoningPlan(t *testing.T) {
 						continue
 					}
 					if req.Item != "reasoning" {
-						if req.Session >= Sessions || req.Item == "effort" {
+						if (req.Session >= Sessions && req.Item != "needle" && req.Item != "cache_control" && req.Item != "reasoning_off") || req.Item == "effort" {
 							t.Fatalf("seed %d: unexpected %s request in session %d", seed, req.Item, req.Session)
 						}
 						continue
@@ -68,7 +68,7 @@ func TestQualityReasoningJudgement(t *testing.T) {
 		verdict       string
 		item, summary string
 	}{
-		{"三道递推答错只观察", false, func(calls []Call) { calls[0].Text, calls[1].Text, calls[2].Text = "错误", "错误", "错误" }, "通过", "reasoning_answers", "递推错 3/5"},
+		{"三道递推答错只观察", false, func(calls []Call) { calls[0].Text, calls[1].Text, calls[2].Text = "错误", "错误", "错误" }, "通过", "reasoning_answers", "难递推答对 2/5"},
 		{"明确零推理优先于缺测", false, func(calls []Call) {
 			calls[0].ReasoningTokens = 0
 			for index := 1; index < len(calls); index++ {
@@ -78,10 +78,10 @@ func TestQualityReasoningJudgement(t *testing.T) {
 		{"缺失用量和零推理分开", false, func(calls []Call) { calls[0].ReasoningReported, calls[0].ReasoningTokens = false, 0 }, "无法判定", "reasoning_usage", "未上报"},
 		{"截断不取答案和用量", false, func(calls []Call) {
 			calls[0].FinishReason, calls[1].FinishReason, calls[0].ReasoningTokens = "incomplete", "length", 0
-		}, "无法判定", "reasoning_coverage", "有效 8/10"},
-		{"实发强度不符不判零推理", false, func(calls []Call) { calls[0].EffortSent, calls[0].ReasoningTokens = "default", 0 }, "通过", "reasoning_coverage", "有效 9/10"},
+		}, "无法判定", "reasoning_coverage", "有效 3/5"},
+		{"实发强度不符不判零推理", false, func(calls []Call) { calls[0].EffortSent, calls[0].ReasoningTokens = "default", 0 }, "无法判定", "reasoning_coverage", "有效 4/5"},
 		{"Claude 签名独立于用量", true, func(calls []Call) { calls[0].SignedThinking, calls[0].ReasoningReported = 0, false }, "不通过", "reasoning_signature", "缺少非空 thinking 签名"},
-		{"Claude 递推覆盖不足", true, func(calls []Call) { calls[0].FinishReason, calls[0].SignedThinking = "max_tokens", 0 }, "无法判定", "reasoning_coverage", "其中递推 1 题"},
+		{"Claude 递推覆盖不足", true, func(calls []Call) { calls[0].FinishReason, calls[0].SignedThinking = "max_tokens", 0 }, "无法判定", "reasoning_coverage", "其中递推 4 题"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			p := &plan{suite: suite, rng: rand.New(rand.NewPCG(9, 5)), protocol: test.claude}
@@ -129,5 +129,77 @@ func TestQualityReasoningTruncationCountsAsFailed(t *testing.T) {
 	}
 	if item := findQualityItem(report.Blocks[0].Items, "reasoning_coverage"); item.Status != Unknown {
 		t.Errorf("reasoning item = %+v, verdict = %q", item, report.Verdict)
+	}
+}
+
+func TestPairedReasoningBankAndAdaptiveThreshold(t *testing.T) {
+	suite, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{Baseline: "gpt-6.2-sol", Mode: ModeQuality, Disguise: true, TemplateHash: "4468e298e601"}
+	p := &plan{suite: suite, rng: rand.New(rand.NewPCG(9, 5)), spec: spec}
+	p.buildQualityReasoning()
+	if len(p.math) != 5 || len(p.mathPool) != 20 || len(p.mathRefs) != 20 {
+		t.Fatalf("unexpected bank %d/%d/%d", len(p.math), len(p.mathPool), len(p.mathRefs))
+	}
+	calls := make([]Call, len(p.math))
+	for i, q := range p.math {
+		calls[i] = Call{Item: "reasoning", Text: fmt.Sprint(q.Answer), Effort: p.qualityReasoningEffort(), Done: true, ReasoningReported: true, ReasoningTokens: 1}
+	}
+	calls[0].Text = "wrong"
+	if p.shouldExpandReasoning(calls) {
+		t.Fatal("one wrong must not expand")
+	}
+	calls[1].Text = "wrong"
+	if !p.shouldExpandReasoning(calls) {
+		t.Fatal("two wrong must expand")
+	}
+	calls[1].Error = "blocked"
+	if p.shouldExpandReasoning(calls) {
+		t.Fatal("failed request is not a wrong answer")
+	}
+	calls[1].Error = ""
+	a := findQualityItem(p.qualityReasoning(calls, nil), "reasoning_answers")
+	if a.Details["paired_count"] != 5 || a.Details["channel_wrong_on_paired"] != 2 {
+		t.Fatalf("paired evidence: %+v", a)
+	}
+	p.mathExpanded = true
+	p.addReasoningUntil(20)
+	seen := map[string]bool{}
+	for _, q := range p.math {
+		if seen[q.Question] || p.mathRefs[q.Question].Holdout {
+			t.Fatal("duplicate or holdout question")
+		}
+		seen[q.Question] = true
+	}
+	if len(seen) != 20 {
+		t.Fatal("expanded bank did not contain twenty unique questions")
+	}
+	data, _ := loadReasoningBank()
+	spec.TemplateHash = "different"
+	if data.selectBank(spec, "medium") != nil {
+		t.Fatal("mismatched template accepted")
+	}
+}
+
+func TestQualityReasoningOffEvidence(t *testing.T) {
+	p := &plan{}
+	c := Call{Item: "reasoning_off", Text: "3", Effort: "none", Done: true, ReasoningReported: true, ReasoningTokens: 1}
+	if got := p.qualityReasoningMode([]Call{c}, nil); got.Status != Fail {
+		t.Fatalf("positive thinking: %+v", got)
+	}
+	c.EffortSent = "low"
+	if got := p.qualityReasoningMode([]Call{c}, nil); got.Status != Unknown {
+		t.Fatalf("fallback effort: %+v", got)
+	}
+	c.EffortSent = "none"
+	c.ReasoningTokens = 0
+	if got := p.qualityReasoningMode([]Call{c}, nil); got.Status != Pass {
+		t.Fatalf("explicit zero: %+v", got)
+	}
+	c.ReasoningReported = false
+	if got := p.qualityReasoningMode([]Call{c}, nil); got.Status != Unknown {
+		t.Fatalf("missing usage: %+v", got)
 	}
 }

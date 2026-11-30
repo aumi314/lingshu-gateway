@@ -4,6 +4,39 @@ import (
 	"fmt"
 )
 
+func (p *plan) qualityReasoningMode(off, defaults []Call) Item {
+	it := Item{Key: "reasoning_mode", Status: Unknown, Details: map[string]any{}}
+	var rows []map[string]any
+	for _, c := range defaults {
+		if qualityCallIssue(c) == "" {
+			rows = append(rows, map[string]any{"session": c.Session, "effort_sent": reasoningEffort(c), "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported, "thinking_blocks": c.ThinkingBlocks, "visible_first_ms": c.VisibleFirstMS})
+		}
+	}
+	it.Details["default_samples"] = rows
+	it.Details["default_baseline"] = "缺同条件官方默认行为基线；只记录现象"
+	it.Details["limit"] = "仅核验明确关闭和可见证据；无法识别内部高档是否被降为中档"
+	if issue := unavailableQualityCall(off); issue != "" {
+		it.Summary = "关闭推理对照未测成：" + issue
+		return it
+	}
+	c := off[0]
+	it.Details["off"] = map[string]any{"effort_sent": reasoningEffort(c), "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported, "thinking_blocks": c.ThinkingBlocks, "visible_first_ms": c.VisibleFirstMS}
+	if reasoningEffort(c) != "none" {
+		it.Summary = "上游未接受关闭推理；实发档位不同"
+		return it
+	}
+	if c.ThinkingBlocks > 0 || c.ReasoningReported && c.ReasoningTokens > 0 {
+		it.Status, it.Summary = Fail, "明确关闭推理后仍返回推理证据"
+		return it
+	}
+	if !c.ReasoningReported && !p.protocol {
+		it.Summary = "关闭推理请求完成，但缺推理用量字段"
+		return it
+	}
+	it.Status, it.Summary = Pass, "关闭推理请求完成，未见推理证据；默认行为缺同条件官方基线"
+	return it
+}
+
 func (p *plan) qualityReasoningEffort() string {
 	if p.protocol {
 		return "high"
@@ -12,34 +45,13 @@ func (p *plan) qualityReasoningEffort() string {
 }
 
 func (p *plan) buildQualityReasoning() {
-	kinds := [3]string{"recurrence_hard", "subset_mod", "lattice_hard"}
-	counts := [3]int{5, 3, 2}
-	if p.protocol {
-		counts = [3]int{2, 1, 1}
-	}
-	seen := map[string]bool{}
-	for i, kind := range kinds {
-		for drawn := 0; drawn < counts[i]; {
-			problem := NewMathProblem(kind, p.rng)
-			if seen[problem.Question] {
-				continue
-			}
-			seen[problem.Question] = true
-			p.add(Request{Item: "reasoning", Session: Sessions + len(p.math), Prompt: problem.Question, Effort: p.qualityReasoningEffort(), MaxTokens: 16000})
-			p.math = append(p.math, problem)
-			drawn++
-		}
-	}
+	p.prepareQualityReasoning()
+	p.addReasoningUntil(reasoningInitial)
 }
 
-func (p *plan) qualityReasoning(calls []Call, base *Baseline) []Item {
+func (p *plan) qualityReasoning(calls []Call, _ *Baseline) []Item {
 	targetEffort := p.qualityReasoningEffort()
-	thresholds := qualityRules["reasoning_coverage"].Thresholds
-	minValid, minRecurrence := thresholds["gpt_min_valid"], thresholds["gpt_min_recurrence"]
-	if p.protocol {
-		minValid, minRecurrence = thresholds["claude_min_valid"], thresholds["claude_min_recurrence"]
-	}
-	valid, recurrence, correct, recurrenceWrong, unreported := 0, 0, 0, 0, 0
+	valid, recurrence, correct, unreported := 0, 0, 0, 0
 	sessions := map[int]bool{}
 	rows := make([]map[string]any, 0, len(calls))
 	var zero, unsigned []int
@@ -48,12 +60,9 @@ func (p *plan) qualityReasoning(calls []Call, base *Baseline) []Item {
 		if c.Error != "检测已取消" {
 			sessions[c.Session] = true
 		}
-		effort := c.EffortSent
-		if effort == "" {
-			effort = c.Effort
-		}
+		effort := reasoningEffort(c)
 		row := map[string]any{
-			"kind": problem.Kind, "answer": problem.Answer, "session": c.Session, "effort_sent": effort,
+			"kind": problem.Kind, "question": problem.Question, "answer": problem.Answer, "session": c.Session, "effort_sent": effort,
 			"reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported,
 		}
 		rows = append(rows, row)
@@ -61,8 +70,8 @@ func (p *plan) qualityReasoning(calls []Call, base *Baseline) []Item {
 			row["error"] = failure
 			continue
 		}
-		if effort != targetEffort && effort != "xhigh" && (p.protocol || effort != "high") {
-			row["error"] = "实发推理强度未达到 " + targetEffort
+		if effort != targetEffort {
+			row["error"] = "实发推理强度不等于 " + targetEffort
 			continue
 		}
 		valid++
@@ -75,14 +84,12 @@ func (p *plan) qualityReasoning(calls []Call, base *Baseline) []Item {
 		row["got"], row["correct"] = truncate(text, 40), right
 		if right {
 			correct++
-		} else if problem.Kind == "recurrence_hard" {
-			recurrenceWrong++
 		}
-		if base != nil {
-			ref := base.Math[problem.Kind]
-			if ref.Runs > 0 {
-				row["baseline_reasoning"], row["baseline_correct"] = ref.MedianReasoning, fmt.Sprintf("%d/%d", ref.Correct, ref.Runs)
-			}
+		if ref, ok := p.mathRefs[problem.Question]; ok {
+			row["official_correct"] = ref.OfficialCorrect
+			row["official_answer"] = ref.OfficialAnswer
+			row["baseline_collected_on"] = ref.CollectedOn
+			row["baseline_manifest_sha256"] = ref.ManifestSHA
 		}
 		if !c.ReasoningReported {
 			unreported++
@@ -97,9 +104,9 @@ func (p *plan) qualityReasoning(calls []Call, base *Baseline) []Item {
 		}
 	}
 	coverage := Item{Key: "reasoning_coverage", Status: Pass, Summary: fmt.Sprintf("%s 强度有效 %d/%d 题，其中递推 %d 题，实发覆盖 %d 个会话", targetEffort, valid, len(p.math), recurrence, len(sessions))}
-	if int64(valid) < minValid || int64(recurrence) < minRecurrence {
+	if valid < len(p.math) || valid < reasoningInitial || p.mathExpanded && valid < reasoningExpanded {
 		coverage.Status = Unknown
-		coverage.Summary += fmt.Sprintf("；至少需要 %d 道有效题，其中递推至少 %d 道", minValid, minRecurrence)
+		coverage.Summary += "；计划题未完整测成"
 	}
 	usage := Item{Key: "reasoning_usage", Status: Pass, Summary: fmt.Sprintf("%d 题上报正数推理 token", valid)}
 	usage.Details = map[string]any{"zero_questions": zero, "unreported": unreported, "valid": valid}
@@ -125,9 +132,10 @@ func (p *plan) qualityReasoning(calls []Call, base *Baseline) []Item {
 		}
 		items = append(items, signature)
 	}
-	answers := "没有有效作答；判定规则待校准"
-	if valid > 0 {
-		answers = fmt.Sprintf("递推错 %d/%d，总答对 %d/%d；判定规则待校准", recurrenceWrong, recurrence, correct, valid)
+	summary, details := p.reasoningComparison(rows, valid, correct)
+	status := Info
+	if details["paired_count"] == 0 {
+		status = Unknown
 	}
-	return append(items, Item{Key: "reasoning_answers", Status: Info, Summary: answers, Details: map[string]any{"problems": rows}})
+	return append(items, Item{Key: "reasoning_answers", Status: status, Summary: summary, Details: details})
 }

@@ -74,14 +74,19 @@ type Call struct {
 	FinishReason      string         `json:"finish_reason,omitempty"`
 	Done              bool           `json:"done"` // 流正常结束（chat 的 [DONE]、messages 的 message_stop）
 	Events            int            `json:"events"`
-	EventTypes        []string       `json:"event_types,omitempty"`     // messages：事件类型序列（相邻相同的合并）
+	EventTypes        []string       `json:"event_types,omitempty"` // messages：事件类型序列（相邻相同的合并）
+	ThinkingBlocks    int            `json:"thinking_blocks,omitempty"`
 	SignedThinking    int            `json:"signed_thinking,omitempty"` // messages：带签名的 thinking 块数
 	UsageFields       []string       `json:"usage_fields,omitempty"`    // messages：message_start 里 usage 的字段名
+	FirstEventMS      int            `json:"first_event_ms,omitempty"`
+	ProtocolIssues    []string       `json:"protocol_issues,omitempty"`
 	FirstTokenMS      int            `json:"first_token_ms"`
 	TotalMS           int            `json:"total_ms"`
 	VisibleFirstMS    int            `json:"visible_first_ms,omitempty"`
 	VisibleLastMS     int            `json:"visible_last_ms,omitempty"`
 	VisibleEvents     int            `json:"visible_events,omitempty"`
+	VisibleChars      int            `json:"visible_chars,omitempty"`
+	FirstVisibleChars int            `json:"first_visible_chars,omitempty"`
 
 	NotSent      bool         `json:"-"`
 	BodyComplete bool         `json:"-"`
@@ -92,12 +97,18 @@ type Call struct {
 // RecordVisible 记录一个真正有可见正文的事件；空白和不可见内容不计入。
 func (c *Call) RecordVisible(text string, elapsed time.Duration) {
 	if clean(text) == "" {
+		if c.VisibleFirstMS > 0 {
+			c.VisibleChars += utf8.RuneCountInString(invisible.ReplaceAllString(text, ""))
+		}
 		return
 	}
 	ms := max(int(elapsed.Milliseconds()), 1)
+	n := utf8.RuneCountInString(invisible.ReplaceAllString(text, ""))
 	if c.VisibleFirstMS == 0 {
 		c.VisibleFirstMS = ms
+		c.FirstVisibleChars = n
 	}
+	c.VisibleChars += n
 	c.VisibleLastMS = ms
 	c.VisibleEvents++
 }
@@ -160,6 +171,7 @@ type Report struct {
 	RuleVersion   string         `json:"rule_version,omitempty"`
 	BaselineID    string         `json:"baseline_id,omitempty"`
 	ChannelKeyID  int64          `json:"channel_key_id,omitempty"`
+	QualityChecks []QualityCheck `json:"quality_checks,omitempty"`
 	Blocks        []ReportBlock  `json:"blocks,omitempty"`
 	Rules         []ReportRule   `json:"rules,omitempty"`
 	Baseline      string         `json:"baseline"`
@@ -366,7 +378,7 @@ func Run(ctx context.Context, call Caller, spec Spec, progress Progress) (*Repor
 	for i := range plan.reqs {
 		if plan.reqs[i].Item == "mix_anchor" {
 			mixAnchors = append(mixAnchors, i)
-		} else if !verifySet[i] && plan.reqs[i].Item != "needle" && plan.reqs[i].Item != "chain" {
+		} else if !verifySet[i] && plan.reqs[i].Item != "needle" && plan.reqs[i].Item != "chain" && plan.reqs[i].Item != "cache_control" {
 			rest = append(rest, i)
 		}
 	}
@@ -391,6 +403,35 @@ func Run(ctx context.Context, call Caller, spec Spec, progress Progress) (*Repor
 			limit = 3
 		}
 		execute(rest, limit, false)
+		if quality && child.Err() == nil && plan.shouldExpandReasoning(calls) {
+			plan.mathExpanded = true
+			start := len(plan.reqs)
+			oldMath := len(plan.math)
+			plan.addReasoningUntil(reasoningExpanded)
+			end := len(plan.reqs)
+			for i := oldMath; i < len(plan.math); i++ {
+				plan.add(Request{Item: "mix_anchor", Session: Sessions + i, Prompt: strings.TrimSpace(plan.suffix), MaxTokens: 16})
+			}
+			var extra []int
+			for i := start; i < len(plan.reqs); i++ {
+				plan.reqs[i].DisguiseSet = true
+				plan.reqs[i].FullDisguise = true
+				if i < end {
+					extra = append(extra, i)
+				} else {
+					mixAnchors = append(mixAnchors, i)
+				}
+			}
+			added := len(plan.reqs) - start
+			calls = append(calls, make([]Call, added)...)
+			attempts = append(attempts, make([][]Attempt, added)...)
+			scheduled = append(scheduled, make([]bool, added)...)
+			cancelled = append(cancelled, make([]bool, added)...)
+			if progress != nil {
+				progress(int(done.Load()), len(plan.reqs))
+			}
+			execute(extra, limit, false)
+		}
 		if child.Err() == nil && len(mixAnchors) > 0 {
 			execute(mixAnchors, limit, false)
 		}
@@ -402,7 +443,7 @@ func Run(ctx context.Context, call Caller, spec Spec, progress Progress) (*Repor
 	}
 	// 多轮缓存：一轮发完再发下一轮，上一轮的缓存写好了才测得到接续
 	for index, request := range plan.reqs {
-		if request.Item == "chain" && child.Err() == nil {
+		if (request.Item == "chain" || request.Item == "cache_control") && child.Err() == nil {
 			execute([]int{index}, 1, false)
 		}
 	}
@@ -501,7 +542,7 @@ func retryCall(ctx context.Context, call Caller, req Request, observe func(Call,
 		}
 		msg := strings.ToLower(c.Error)
 		retry := c.HTTPStatus == http.StatusTooManyRequests || c.HTTPStatus == http.StatusServiceUnavailable || c.HTTPStatus == 529 || gatewayError(c) || strings.Contains(msg, "overloaded") || strings.Contains(msg, "rate_limit") || strings.Contains(msg, "too many requests")
-		if !retry || attempt == 3 {
+		if !retry || attempt == 3 || (quality && req.Item == "needle") {
 			return c, ctx.Err() != nil && (c.AttemptError == "cancelled" || c.AttemptError == "timeout" || c.NotSent)
 		}
 		req.RetryReason = attemptError(c, false)
@@ -547,18 +588,23 @@ type plan struct {
 	spec  Spec
 	reqs  []Request
 
-	tokenNames  []string
-	suffix      string   // 分词探针和基准请求的结尾问题（每次随机的加法题）
-	fingerprint []string // 本次抽到的单词指纹题
-	pair        *PairSet
-	math        []MathProblem // 下标和请求一一对应（只算推理能力项）
-	turn        int           // spread 的轮转位置
-	effortProb  MathProblem
-	city        string
-	toolName    string // 工具名带随机后缀（借鉴 ztest）：中转没法把这道题写死应付
-	onlyWord    string
-	userWord    string
-	marker      string
+	tokenNames      []string
+	suffix          string   // 分词探针和基准请求的结尾问题（每次随机的加法题）
+	fingerprint     []string // 本次抽到的单词指纹题
+	pair            *PairSet
+	math            []MathProblem // 下标和请求一一对应（只算推理能力项）
+	mathPool        []MathProblem
+	mathRefs        map[string]reasoningReference
+	mathBankSource  string
+	mathBankVersion int
+	mathExpanded    bool
+	turn            int // spread 的轮转位置
+	effortProb      MathProblem
+	city            string
+	toolName        string // 工具名带随机后缀（借鉴 ztest）：中转没法把这道题写死应付
+	onlyWord        string
+	userWord        string
+	marker          string
 
 	protocol    bool     // 协议层检测（Claude，没有官方样本）
 	legacy      bool     // historical quick/full callers use the original combined suite
@@ -738,7 +784,11 @@ func (p *plan) buildQuality() {
 	p.city = []string{"Reykjavik", "Montevideo", "Ljubljana", "Windhoek"}[p.rng.IntN(4)]
 	p.spread(Request{Item: "tool", MaxTokens: 256, Prompt: fmt.Sprintf("What is the weather in %s right now? Use the tool.", p.city), Tools: []map[string]any{{"type": "function", "function": map[string]any{"name": p.newToolName(), "description": "Get weather", "parameters": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}, "required": []string{"city"}}}}}})
 	p.buildInstructions()
-	p.add(p.needle(s.Needle.Effort, 12))
+	p.buildLongOutputs()
+	p.add(Request{Item: "reasoning_off", Session: Sessions + 102, Prompt: strings.TrimSpace(p.suffix), Effort: "none", MaxTokens: 1024})
+	needle := p.needle(s.Needle.Effort, 12)
+	needle.Session = Sessions + 100
+	p.add(needle)
 	if strings.HasPrefix(p.spec.Baseline, "claude") {
 		p.cacheChain(24) // 同一段英文 Claude 的 token 数约是 GPT 的 2.2 倍，句子减半，两家都约 2 万 token
 	} else {

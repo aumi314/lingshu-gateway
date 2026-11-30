@@ -6,6 +6,11 @@
 
 ## 一、开发与验收记录（原 `docs/plan.md`）
 
+### 2026-11-30 · 十一项检测整合（本地，未部署）
+- 在 feat/probe-eleven-complete 独立工作树从 #144 继续，保留旧报告结构和指纹检测。加入真实历史官方 Codex 难递推样本、自适应 5+15、长文单次、推理开关、长输出计时、独立计量、缓存新会话对照和十一项界面。
+- 官方基线来自 WSL 历史校准结果 `_scratch/exp/official-rec20.json` 与 `_scratch/calib/a-*.json`；入库记录 manifest/result SHA-256，未生成或伪造官方作答。现有基线覆盖有限，缺条件只展示观测。
+- 未发起付费实测，未发布生产。验收与剩余工作见当前计划。
+
 ### 原文件头的状态摘要
 
 状态：**已确认**（2026-10-18），当前进度见第 7 节。现役部署为 DMIT 洛杉矶服务器，入口 `https://gateway.piqode.com`；源码与构建在本机 WSL。标准渠道模板已发布 DMIT，详见 `docs/deploy.md`。模型可用性按“定价记录存在即配置完成”处理；schema 12、TypeSafe / Nace 仅显示 System One 协议地址及简化说明，以及新建渠道默认标准预设均已发布 DMIT。

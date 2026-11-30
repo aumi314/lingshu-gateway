@@ -66,7 +66,7 @@ func TestTwoButtonPlanCounts(t *testing.T) {
 		want int
 	}{
 		{"quality GPT", Spec{Baseline: "gpt-6.1-sol", Mode: ModeQuality}, 38},
-		{"quality Claude", Spec{Baseline: "claude-opus-5-5", Mode: ModeQuality}, 29},
+		{"quality Claude", Spec{Baseline: "claude-opus-5-5", Mode: ModeQuality}, 38},
 		{"quality GPT without token baseline", Spec{Baseline: "gpt-without-tokens", Mode: ModeQuality}, 24},
 		{"fingerprint GPT", Spec{Baseline: "gpt-6.1-sol", Mode: ModeFingerprint}, 693},
 		{"fingerprint Claude", Spec{Baseline: "claude-opus-5-5", Mode: ModeFingerprint}, 390},
@@ -82,7 +82,7 @@ func TestTwoButtonPlanCounts(t *testing.T) {
 	suite, _, _ := Load()
 	withoutTokens := &plan{suite: suite, rng: rand.New(rand.NewPCG(17, 19)), spec: Spec{Baseline: "claude-without-tokens", Mode: ModeQuality}, protocol: true}
 	withoutTokens.buildProtocol()
-	if got := len(withoutTokens.reqs); got != 15 {
+	if got := len(withoutTokens.reqs); got != 24 {
 		t.Errorf("quality Claude without token baseline requests = %d, want 15", got)
 	}
 }
