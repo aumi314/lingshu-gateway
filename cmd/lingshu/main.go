@@ -74,6 +74,8 @@ func run(args []string) error {
 			return errors.New("用法: lingshu key create -username NAME -group GROUP -name KEYNAME")
 		}
 		return keyCreate(args[1:])
+	case "probe-calibrate":
+		return calibrateProbe(args)
 	case "probe-export-math":
 		return exportProbeMath(args)
 	default:

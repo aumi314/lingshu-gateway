@@ -66,6 +66,7 @@ type Call struct {
 	ReasoningTokens   int64          `json:"reasoning_tokens"`
 	ReasoningReported bool           `json:"reasoning_reported"`
 	UsageReported     bool           `json:"usage_reported"`
+	OutputReported    bool           `json:"output_reported,omitempty"`
 	InputReported     bool           `json:"input_reported,omitempty"`
 	CacheReported     bool           `json:"cache_reported,omitempty"`
 	ID                string         `json:"id,omitempty"`
@@ -78,6 +79,7 @@ type Call struct {
 	ThinkingBlocks    int            `json:"thinking_blocks,omitempty"`
 	SignedThinking    int            `json:"signed_thinking,omitempty"` // messages：带签名的 thinking 块数
 	UsageFields       []string       `json:"usage_fields,omitempty"`    // messages：message_start 里 usage 的字段名
+	AttemptCount      int            `json:"attempt_count,omitempty"`
 	FirstEventMS      int            `json:"first_event_ms,omitempty"`
 	ProtocolIssues    []string       `json:"protocol_issues,omitempty"`
 	FirstTokenMS      int            `json:"first_token_ms"`
@@ -452,10 +454,13 @@ func Run(ctx context.Context, call Caller, spec Spec, progress Progress) (*Repor
 			calls[i] = Call{Item: plan.reqs[i].Item, Session: plan.reqs[i].Session, Prompt: storedPrompt(plan.reqs[i].Prompt), Error: "检测已取消"}
 		}
 	}
+	for i := range calls {
+		calls[i].AttemptCount = len(attempts[i])
+	}
 	attemptRecords, availability := summarizeAttempts(attempts, scheduled, cancelled)
 	var report *Report
 	if quality {
-		report = plan.reportQuality(calls, bs[spec.Baseline], qualityAvailabilityItem(attemptRecords, availability, body))
+		report = plan.reportQuality(calls, bs[spec.Baseline], qualityAvailabilityItem(attemptRecords, availability, body), attemptRecords)
 	} else if stopReason != "" || ctx.Err() != nil {
 		report = &Report{Baseline: spec.Baseline, SuiteVersion: s.Version, Calls: calls, Metrics: metrics(calls)}
 	} else if plan.protocol && legacy {

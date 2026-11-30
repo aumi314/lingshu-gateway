@@ -32,7 +32,7 @@ func qualityMedianFloat(values []float64) float64 {
 // qualityInjection 看同模板的短基准请求：上报输入比官方同模板基准多多少。
 // 调用方已经把 by["tokens"] 截到前三条，或者只传 by["anchor"]；这里不再重复截断。
 // 只报差额和证据，超过阈值作运营告警，不折算金额。
-func qualityInjection(calls []Call, spec Spec) Item {
+func qualityInjection(calls []Call, spec Spec, references ...*qualityReference) Item {
 	it := Item{Key: "injection", Status: NotApplicable, Details: map[string]any{
 		"template": spec.Template, "template_hash": spec.TemplateHash,
 	}}
@@ -81,18 +81,40 @@ func qualityInjection(calls []Call, spec Spec) Item {
 	it.Details["input_range"] = []int64{valid[0], valid[len(valid)-1]}
 	it.Details["model_groups"] = groups
 	base, calibrated := templateBases[spec.TemplateHash]
+	baselineSource := "docs/decisions.md · 渠道质量（完整伪装模板标定值）"
+	if len(references) > 0 && references[0] != nil {
+		var inputs []int64
+		for _, c := range references[0].calls("anchor") {
+			if c.InputReported && c.InputTokens > 0 {
+				inputs = append(inputs, c.InputTokens)
+			}
+		}
+		if len(inputs) > 0 {
+			base, calibrated = int(qualityMedianInt64(inputs)), true
+			baselineSource = references[0].Source
+			it.Details["reference"] = references[0].provenance()
+			it.Details["reference_input_tokens"] = inputs
+		}
+	}
 	if !calibrated {
 		it.Status = Unknown
 		it.Summary = fmt.Sprintf("不可核验：模板 %s 的官方基准未标定；同模板基准输入中位数 %d token（%d 个有效样本），无法计算注入差额", spec.TemplateHash, median, len(valid))
 		return it
 	}
 	it.Details["baseline_tokens"] = base
-	it.Details["baseline_source"] = "docs/decisions.md · 渠道质量（完整伪装模板标定值）"
+	it.Details["baseline_source"] = baselineSource
+	groupStats := map[string]any{}
+	for model, values := range groups {
+		sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+		m := qualityMedianInt64(values)
+		groupStats[model] = map[string]any{"samples": len(values), "median": m, "range": []int64{values[0], values[len(values)-1]}, "delta": m - int64(base)}
+	}
+	it.Details["model_group_stats"] = groupStats
 	extra := median - int64(base)
 	it.Details["extra_tokens"] = extra
 	threshold := qualityBillingThreshold("injection", "alert_extra_tokens")
 	it.Details["alert_extra_tokens"] = threshold
-	prefix := fmt.Sprintf("同模板基准输入中位数 %d token（%d 个有效样本，官方同模板基准 %d，依据 docs/decisions.md「渠道质量」的模板标定值）", median, len(valid), base)
+	prefix := fmt.Sprintf("同模板基准输入中位数 %d token（%d 个有效样本，同模板参考 %d，来源 %s）", median, len(valid), base, baselineSource)
 	if extra > threshold {
 		it.Status = Warn
 		it.Summary = prefix + fmt.Sprintf("，比官方多 %d token，超过 %d token 运营告警线", extra, threshold)

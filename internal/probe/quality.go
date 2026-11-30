@@ -21,7 +21,7 @@ func reportBaselineID(spec Spec, baselines map[string]*Baseline) string {
 		hash := sha256.Sum256(raw)
 		return fmt.Sprintf("%s@%x", spec.Baseline, hash[:6])
 	}
-	if base == nil {
+	if base == nil && spec.Mode != ModeQuality {
 		return "protocol:" + spec.Baseline
 	}
 	var raw []byte
@@ -31,7 +31,7 @@ func reportBaselineID(spec Spec, baselines map[string]*Baseline) string {
 		if IsProtocolModel(spec.Baseline) {
 			effort = "high"
 		}
-		raw, _ = json.Marshal([]any{base, data.selectBank(spec, effort)})
+		raw, _ = json.Marshal([]any{base, data.selectBank(spec, effort), findQualityReference(spec)})
 	} else {
 		raw, _ = json.Marshal(base)
 	}
@@ -39,7 +39,7 @@ func reportBaselineID(spec Spec, baselines map[string]*Baseline) string {
 	return fmt.Sprintf("%s@%x", spec.Baseline, hash[:6])
 }
 
-func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *Report {
+func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item, attempts []Attempt) *Report {
 	by := map[string][]Call{}
 	for _, call := range calls {
 		by[call.Item] = append(by[call.Item], call)
@@ -77,7 +77,8 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *R
 	for _, item := range p.qualityReasoning(by["reasoning"], base) {
 		add(item)
 	}
-	add(p.qualityReasoningMode(by["reasoning_off"], anchors))
+	ref := findQualityReference(p.spec)
+	add(p.applyDefaultReference(p.qualityReasoningMode(by["reasoning_off"], anchors), ref, anchors))
 	add(p.qualityInstruction(by["instruction"]))
 	answer, usage := p.qualityNeedle(by["needle"])
 	add(answer)
@@ -85,14 +86,23 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *R
 	r.Blocks[0].Verdict = qualityVerdict(r.Blocks[0].Items)
 	r.Verdict = r.Blocks[0].Verdict
 	add(qualityCache(calls, p.protocol))
-	injection := qualityInjection(append(append([]Call{}, anchors...), by["mix_anchor"]...), p.spec)
+	injection := qualityInjection(append(append([]Call{}, anchors...), by["mix_anchor"]...), p.spec, ref)
 	if len(p.tokenNames) > 0 {
 		delta := p.judgeTokens(by["tokens"], base)
 		injection.Details["known_text_delta"] = delta.Details
 		injection.Details["known_text_delta_summary"] = delta.Summary
 	}
 	add(injection)
-	add(qualityOutputUsage(by["long_output"], p.protocol))
+	timingRef, usageRef := compareQualityReference(ref, anchors, by["long_output"], attempts, p.protocol)
+	outputUsage := qualityOutputUsage(by["long_output"], p.protocol)
+	if usageRef != nil {
+		outputUsage.Details["comparison"] = usageRef
+		if outputUsage.Status != Warn && usageRef["comparable_usage_pairs"].(int) > 0 {
+			outputUsage.Status = Info
+			outputUsage.Summary = fmt.Sprintf("%d 道长输出同题面独立计量对照；差额见实测 / 参考样本", usageRef["comparable_usage_pairs"])
+		}
+	}
+	add(outputUsage)
 	add(p.qualityTool(by["tool"]))
 	add(p.qualityProtocol(calls))
 	for _, item := range observe(qualityCompleted(calls), nil, nil, nil, nil) {
@@ -102,12 +112,22 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item) *R
 	}
 	var speed Item
 	r.Metrics, speed = qualityMetrics(calls, p.protocol)
+	if timingRef != nil {
+		speed.Details["comparison"] = timingRef
+		if timingRef["long_prompt_pairs"].(int) > 0 {
+			speed.Summary += "；已附同题面参考速度"
+		}
+	}
 	add(speed)
 	ttftStatus := Info
 	if r.Metrics["ttft_samples"] == 0 || r.Metrics["long_ttft_samples"] == 0 {
 		ttftStatus = Unknown
 	}
-	add(Item{Key: "first_token", Status: ttftStatus, Summary: fmt.Sprintf("短题首字样本 %v，长题首字样本 %v；缺同条件官方基线", r.Metrics["ttft_samples"], r.Metrics["long_ttft_samples"]), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"]}})
+	ttftNote := "缺同条件官方基线"
+	if timingRef != nil {
+		ttftNote = "实测 / 参考对照见明细"
+	}
+	add(Item{Key: "first_token", Status: ttftStatus, Summary: fmt.Sprintf("短题首字样本 %v，长题首字样本 %v；"+ttftNote, r.Metrics["ttft_samples"], r.Metrics["long_ttft_samples"]), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"], "comparison": timingRef}})
 	r.QualityChecks = elevenChecks(r.Blocks)
 	return r
 }
@@ -294,13 +314,13 @@ func qualityMetrics(calls []Call, messages bool) (map[string]any, Item) {
 			fallthrough
 		case "anchor", "instruction":
 			short++
-			shortRows = append(shortRows, map[string]any{"session": c.Session, "first_event_ms": c.FirstEventMS, "visible_first_ms": c.VisibleFirstMS, "effort_sent": reasoningEffort(c), "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported})
+			shortRows = append(shortRows, map[string]any{"session": c.Session, "first_event_ms": c.FirstEventMS, "attempt_count": c.AttemptCount, "visible_first_ms": c.VisibleFirstMS, "effort_sent": reasoningEffort(c), "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported})
 			if c.VisibleFirstMS > 0 {
 				first = append(first, c.VisibleFirstMS)
 			}
 		case "long_output":
 			long++
-			row := map[string]any{"session": c.Session, "first_event_ms": c.FirstEventMS, "visible_first_ms": c.VisibleFirstMS, "visible_last_ms": c.VisibleLastMS, "visible_events": c.VisibleEvents, "visible_chars": c.VisibleChars, "first_chunk_chars": c.FirstVisibleChars, "effort_sent": c.EffortSent}
+			row := map[string]any{"session": c.Session, "first_event_ms": c.FirstEventMS, "attempt_count": c.AttemptCount, "visible_first_ms": c.VisibleFirstMS, "visible_last_ms": c.VisibleLastMS, "visible_events": c.VisibleEvents, "visible_chars": c.VisibleChars, "first_chunk_chars": c.FirstVisibleChars, "effort_sent": c.EffortSent}
 			if c.VisibleFirstMS > 0 {
 				longFirst = append(longFirst, c.VisibleFirstMS)
 			}

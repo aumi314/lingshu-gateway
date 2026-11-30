@@ -7,9 +7,18 @@ import (
 	"github.com/tiktoken-go/tokenizer"
 )
 
-func (p *plan) buildLongOutputs() {
+// LongOutputRequests shares the exact prompts with the reference collector.
+func LongOutputRequests() []Request {
+	var requests []Request
 	for i, topic := range []string{"a lighthouse keeper preparing for a storm", "an expedition mapping a remote valley", "a small library reopening after renovation"} {
-		p.add(Request{Item: "long_output", Session: i + 1, Prompt: fmt.Sprintf("Write an original English story of approximately 400 words about %s. Output only the story.", topic), MaxTokens: 4096})
+		requests = append(requests, Request{Item: "long_output", Session: i + 1, Prompt: fmt.Sprintf("Write an original English story of approximately 400 words about %s. Output only the story.", topic), MaxTokens: 4096})
+	}
+	return requests
+}
+
+func (p *plan) buildLongOutputs() {
+	for _, req := range LongOutputRequests() {
+		p.add(req)
 	}
 }
 
@@ -17,6 +26,7 @@ func (p *plan) buildLongOutputs() {
 // GPT uses public o200k_base as an independently calculated text estimate, not a provider billing oracle. Claude only exposes character counts.
 func qualityOutputUsage(calls []Call, messages bool) Item {
 	rows := []map[string]any{}
+	inconsistent := 0
 	var codec tokenizer.Codec
 	if !messages {
 		codec, _ = tokenizer.Get(tokenizer.O200kBase)
@@ -26,27 +36,37 @@ func qualityOutputUsage(calls []Call, messages bool) Item {
 			continue
 		}
 		n := utf8.RuneCountInString(c.Text)
-		row := map[string]any{"session": c.Session, "body_chars": n, "output_tokens": c.OutputTokens, "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported, "usage_reported": c.UsageReported}
+		row := map[string]any{"session": c.Session, "prompt": c.Prompt, "body_chars": n, "output_tokens": c.OutputTokens, "reasoning_tokens": c.ReasoningTokens, "reasoning_reported": c.ReasoningReported, "usage_reported": c.UsageReported, "output_reported": c.OutputReported, "thinking_blocks": c.ThinkingBlocks, "tool_calls": len(c.ToolCalls)}
 		if codec != nil {
 			if n, err := codec.Count(c.Text); err == nil {
 				row["public_tokenizer"] = "o200k_base"
 				row["public_text_tokens"] = n
-				if c.UsageReported && c.ReasoningReported && c.OutputTokens >= c.ReasoningTokens {
+				if c.OutputReported && c.ReasoningReported && c.OutputTokens >= c.ReasoningTokens && len(c.ToolCalls) == 0 {
 					row["reported_minus_public_text"] = c.OutputTokens - c.ReasoningTokens - int64(n)
 				}
 			}
 		}
-		if c.UsageReported && c.OutputTokens > 0 {
+		if c.OutputReported && c.OutputTokens > 0 && len(c.ToolCalls) == 0 {
 			if c.ReasoningReported && c.OutputTokens > c.ReasoningTokens {
 				row["non_reasoning_reported_tokens"] = c.OutputTokens - c.ReasoningTokens
 				row["chars_per_reported_non_reasoning_token"] = float64(n) / float64(c.OutputTokens-c.ReasoningTokens)
-			} else if messages && c.SignedThinking == 0 {
+			} else if messages && c.ThinkingBlocks == 0 {
 				row["chars_per_reported_output_token"] = float64(n) / float64(c.OutputTokens)
 			}
 		}
+		if c.OutputReported && (c.OutputTokens == 0 && n > 0 || c.ReasoningReported && c.ReasoningTokens > c.OutputTokens) {
+			row["inconsistent_reported_usage"] = true
+			inconsistent++
+		}
 		rows = append(rows, row)
 	}
-	return Item{Key: "output_usage", Status: Unknown, Summary: fmt.Sprintf("%d 个长输出样本；独立正文字符与上游报数；缺同条件计量基线，差额仅观察", len(rows)), Details: map[string]any{"samples": rows}}
+	status := Unknown
+	summary := fmt.Sprintf("%d 个长输出样本；独立正文字符与上游报数；缺同条件计量基线，差额仅观察", len(rows))
+	if inconsistent > 0 {
+		status = Warn
+		summary = fmt.Sprintf("%d 个长输出的报数存在内部矛盾（有正文却报零输出，或推理量超过总输出）", inconsistent)
+	}
+	return Item{Key: "output_usage", Status: status, Summary: summary, Details: map[string]any{"samples": rows}}
 }
 
 func publicTextSpeed(c Call, elapsed int) (float64, bool) {

@@ -16,20 +16,24 @@ type AttemptUsage struct {
 }
 
 type Attempt struct {
-	Question     int          `json:"question"`
-	Item         string       `json:"item"`
-	Session      int          `json:"session"`
-	Number       int          `json:"number"`
-	RetryReason  string       `json:"retry_reason,omitempty"`
-	Effort       string       `json:"effort_sent"`
-	HTTPStatus   int          `json:"http_status"`
-	ErrorType    string       `json:"error_type,omitempty"`
-	Done         bool         `json:"done"`
-	HasContent   bool         `json:"has_content"`
-	Usable       bool         `json:"usable"`
-	FirstTokenMS int          `json:"first_token_ms"`
-	TotalMS      int          `json:"total_ms"`
-	Usage        AttemptUsage `json:"usage"`
+	Question      int          `json:"question"`
+	Item          string       `json:"item"`
+	Session       int          `json:"session"`
+	Number        int          `json:"number"`
+	RetryReason   string       `json:"retry_reason,omitempty"`
+	Effort        string       `json:"effort_sent"`
+	HTTPStatus    int          `json:"http_status"`
+	ErrorType     string       `json:"error_type,omitempty"`
+	Done          bool         `json:"done"`
+	HasContent    bool         `json:"has_content"`
+	Usable        bool         `json:"usable"`
+	FirstEventMS  int          `json:"first_event_ms,omitempty"`
+	VisibleLastMS int          `json:"visible_last_ms,omitempty"`
+	VisibleEvents int          `json:"visible_events,omitempty"`
+	VisibleChars  int          `json:"visible_chars,omitempty"`
+	FirstTokenMS  int          `json:"first_token_ms"`
+	TotalMS       int          `json:"total_ms"`
+	Usage         AttemptUsage `json:"usage"`
 }
 
 type Availability struct {
@@ -57,7 +61,7 @@ func newAttempt(req Request, question, number int, retry string, c Call) Attempt
 		Question: question, Item: req.Item, Session: req.Session, Number: number,
 		RetryReason: retry, Effort: effort, HTTPStatus: c.HTTPStatus, ErrorType: kind,
 		Done: c.Done, HasContent: content, Usable: kind == "" && content,
-		FirstTokenMS: c.VisibleFirstMS, TotalMS: c.TotalMS, Usage: usage,
+		FirstTokenMS: c.VisibleFirstMS, FirstEventMS: c.FirstEventMS, VisibleLastMS: c.VisibleLastMS, VisibleEvents: c.VisibleEvents, VisibleChars: c.VisibleChars, TotalMS: c.TotalMS, Usage: usage,
 	}
 }
 

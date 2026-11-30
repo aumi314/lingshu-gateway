@@ -510,6 +510,31 @@ function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol:
 function Details({ item }: { item: Item }) {
   const { t } = useApp()
   const d = item.details ?? {}
+  if (d.comparison && typeof d.comparison === 'object') {
+    const cmp = d.comparison as { actual?: Record<string, unknown> | Record<string, unknown>[]; baseline?: Record<string, unknown> | Record<string, unknown>[]; reference?: Record<string, unknown>; long_prompt_pairs?: number; note?: string }
+    const fmt = (x: unknown, unit = '') => typeof x === 'number' ? (Number.isInteger(x) ? String(x) : x.toFixed(2)) + unit : '—'
+    const metrics = Array.isArray(cmp.actual) || Array.isArray(cmp.baseline) ? [] : [
+      [t('短题首字中位数','Short TTFT median'), 'first_token_ms', ' ms'],
+      [t('长题首字中位数','Long TTFT median'), 'long_first_token_ms', ' ms'],
+      [t('正文速度中位数','Visible speed median'), 'chars_per_sec', ' char/s'],
+      [t('公开分词器折算速度','Public tokenizer speed'), 'public_tokens_per_sec', ' tok/s'],
+    ]
+    const actual = cmp.actual as Record<string, unknown> | undefined
+    const baseline = cmp.baseline as Record<string, unknown> | undefined
+    const samples = Array.isArray(cmp.actual) ? cmp.actual : []
+    const referenceSamples = Array.isArray(cmp.baseline) ? cmp.baseline : []
+    return <Space direction="vertical" size={6} style={{width:'100%'}}>
+      <Typography.Text type="secondary">{t('参考来源','Reference source')}：{String(cmp.reference?.source ?? '—')} · {String(cmp.reference?.model ?? '')} · {t('同题面长输出','Matched long prompts')} {cmp.long_prompt_pairs ?? 0}</Typography.Text>
+      {metrics.length > 0 && <Table size="small" pagination={false} rowKey="metric" dataSource={metrics.map(([label,key,unit]) => ({metric:label,actual:fmt(actual?.[key],unit),reference:fmt(baseline?.[key],unit)}))} columns={[{title:t('指标','Metric'),dataIndex:'metric'},{title:t('实测','Measured'),dataIndex:'actual'},{title:t('参考','Reference'),dataIndex:'reference'}]}/>}
+      {samples.length > 0 && <Table size="small" pagination={false} rowKey="prompt" dataSource={samples.map((x,i) => ({prompt:String(x.prompt ?? i), body_chars:x.body_chars,reported_minus_public_text:x.reported_minus_public_text,reference:referenceSamples.find(y => y.prompt===x.prompt)}))} columns={[
+        {title:t('题目','Prompt'),render:(_,x)=><Tooltip title={x.prompt}>{short(x.prompt,36)}</Tooltip>},
+        {title:t('实测 / 参考 正文字符','Measured / reference chars'),render:(_,x)=>fmt(x.body_chars)+' / '+fmt(x.reference?.body_chars)},
+        {title:t('实测 / 参考 报数与公开分词差','Measured / reference usage gap'),render:(_,x)=>fmt(x.reported_minus_public_text)+' / '+fmt(x.reference?.reported_minus_public_text)}
+      ]}/>}
+      {cmp.note && <Typography.Text type="secondary">{cmp.note}</Typography.Text>}
+      <Collapse ghost size="small" items={[{key:'raw',label:t('原始证据','Raw evidence'),children:<pre style={{margin:0,whiteSpace:'pre-wrap',fontSize:12}}>{JSON.stringify(d,null,2)}</pre>}]}/>
+    </Space>
+  }
   if (Array.isArray(d.ranking)) {
     const sessions = (d.sessions ?? []) as { session: number; nearest: string; odd: boolean; baseline_distance: number; ranking: { model: string; distance: number }[] }[]
     return (
