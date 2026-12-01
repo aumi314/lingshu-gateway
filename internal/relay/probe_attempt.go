@@ -89,6 +89,11 @@ func (u *probeUsage) finish(c *probe.Call, req probe.Request, effort string, sta
 	normalized := u.Result()
 	c.WireUsage = probe.AttemptUsage{Fields: u.fields, Input: normalized.Input,
 		CacheRead: normalized.CacheRead, CacheWrite: normalized.CacheWrite, Output: normalized.Output}
+	for _, field := range []string{"output_tokens", "completion_tokens"} {
+		if u.fields[field] != nil {
+			c.OutputReported = true
+		}
+	}
 	c.TotalMS = max(1, int(time.Since(start).Milliseconds()))
 	if req.OnAttempt != nil {
 		result := *c

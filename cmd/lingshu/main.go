@@ -74,6 +74,8 @@ func run(args []string) error {
 			return errors.New("用法: lingshu key create -username NAME -group GROUP -name KEYNAME")
 		}
 		return keyCreate(args[1:])
+	case "probe-calibrate":
+		return calibrateProbe(args)
 	case "probe-export-math":
 		return exportProbeMath(args)
 	default:
@@ -251,6 +253,7 @@ func exportProbeMath(args []string) error {
 	fs := flag.NewFlagSet("probe-export-math", flag.ContinueOnError)
 	seed := fs.Uint64("seed", 1, "出题种子")
 	count := fs.Int("count", 10, "导出题数")
+	kindOnly := fs.String("kind", "", "仅导出指定题型，例如 recurrence_hard")
 	out := fs.String("out", "", "输出 JSON 文件；留空写到标准输出")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -262,7 +265,21 @@ func exportProbeMath(args []string) error {
 		"recurrence_hard", "subset_mod", "lattice_hard", "recurrence_hard", "subset_mod",
 		"recurrence_hard", "lattice_hard", "recurrence_hard", "subset_mod", "recurrence_hard",
 	}
-	subsets := *count / len(kinds) * 3
+	if *kindOnly != "" {
+		switch *kindOnly {
+		case "recurrence_hard", "subset_mod", "lattice_hard":
+			kinds = []string{*kindOnly}
+		default:
+			return fmt.Errorf("不支持的题型 %q", *kindOnly)
+		}
+	}
+	perCycle := 0
+	for _, kind := range kinds {
+		if kind == "subset_mod" {
+			perCycle++
+		}
+	}
+	subsets := *count / len(kinds) * perCycle
 	for _, kind := range kinds[:*count%len(kinds)] {
 		if kind == "subset_mod" {
 			subsets++

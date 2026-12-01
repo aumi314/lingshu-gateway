@@ -701,7 +701,7 @@ func TestProbeQualityGPT(t *testing.T) {
 		}
 	}
 	requests := up.snapshot()
-	if len(requests) != 39 || len(run.Report.Calls) != 38 {
+	if len(requests) != 69 || len(run.Report.Calls) != 68 {
 		t.Fatalf("请求数 %d，报告 %d", len(requests), len(run.Report.Calls))
 	}
 	assertProbeAuth(t, requests)
@@ -711,7 +711,7 @@ func TestProbeQualityGPT(t *testing.T) {
 		}
 	}
 	up.assertFullDisguise(t, "private-codex-template")
-	assertQualityReasoningSessions(t, requests, run.Report.Calls, 10)
+	assertQualityReasoningSessions(t, requests, run.Report.Calls, 20)
 	assertQualityInstructionWire(t, requests, false)
 	var logs int
 	e.store.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_logs`).Scan(&logs)
@@ -795,7 +795,7 @@ func TestProbeQualityClaude(t *testing.T) {
 	}
 	probeReportContract(t, run)
 	requests := up.snapshot()
-	if len(requests) != 30 || len(run.Report.Calls) != 29 {
+	if len(requests) != 69 || len(run.Report.Calls) != 68 {
 		t.Fatalf("Claude 请求数 = %d / %d", len(requests), len(run.Report.Calls))
 	}
 	assertProbeAuth(t, requests)
@@ -805,7 +805,7 @@ func TestProbeQualityClaude(t *testing.T) {
 		}
 	}
 	up.assertFullDisguise(t, "private-claude-template")
-	assertQualityReasoningSessions(t, requests, run.Report.Calls, 4)
+	assertQualityReasoningSessions(t, requests, run.Report.Calls, 20)
 	assertQualityInstructionWire(t, requests, true)
 }
 
@@ -868,7 +868,13 @@ func TestProbeFailedAttemptCostWithCacheWrite(t *testing.T) {
 			t.Fatalf("不应重试: %+v", attempt)
 		}
 	}
-	failed := attempts[len(attempts)-1]
+	var failed probe.Attempt
+	for _, attempt := range attempts {
+		if attempt.Item == "needle" && attempt.HTTPStatus == 529 {
+			failed = attempt
+			break
+		}
+	}
 	if failed.Item != "needle" || failed.HTTPStatus != 529 || failed.Usage.Input != 5 || failed.Usage.CacheRead != 10000 || failed.Usage.CacheWrite != 1000000 || failed.Usage.Output != 2 {
 		t.Fatalf("失败尝试应独立保存各类用量: %+v", failed)
 	}
@@ -935,7 +941,7 @@ func TestProbeV3QualityReliableAbnormalityThenQuotaStop(t *testing.T) {
 		t.Errorf("报告 key ID = %d，期望实际选中的渠道 key %d", run.Report.ChannelKeyID, keyID)
 	}
 	assertProbeAuth(t, up.snapshot())
-	if expected := (probe.RunCounts{Planned: 38, Sent: 37, Completed: 34, Failed: 3, Skipped: 1}); run.Report.Counts != expected {
+	if expected := (probe.RunCounts{Planned: 68, Sent: 66, Completed: 63, Failed: 3, Skipped: 2}); run.Report.Counts != expected {
 		t.Fatalf("中止报告应保留已完成样本和缺测计数: %+v", run.Report.Counts)
 	}
 	if len(run.Report.Calls) != run.Report.Counts.Planned {
@@ -1043,7 +1049,7 @@ func TestProbeV3ThrottleRetryAfterZero(t *testing.T) {
 	})
 	a, id, _ := startV3ProbeRun(t, e, up)
 	run := waitProbeRun(t, a, id)
-	if run.Status != "done" || run.Report.Counts.Sent != 38 || len(up.snapshot()) != 39 {
+	if run.Status != "done" || run.Report.Counts.Sent != 68 || len(up.snapshot()) != 69 {
 		t.Fatalf("显式 Retry-After 0 应继续发完请求: %+v", run.Report.Counts)
 	}
 	if !throttled.Load() {

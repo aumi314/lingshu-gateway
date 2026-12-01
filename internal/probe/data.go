@@ -20,7 +20,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-//go:embed data/suite.json data/baselines/*.json
+//go:embed data/suite.json data/baselines/*.json data/reasoning-bank.json data/quality-reference.json
 var dataFS embed.FS
 
 // Suite 是检测题（data/suite.json）。只追加新题、不改已有题目的文字：改了就是另一道题，旧样本不能比。

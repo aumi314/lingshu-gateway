@@ -113,6 +113,25 @@ const path = require('node:path')
       16: { ...base, id: 16, status: 'failed', verdict: failedReport.verdict, report: failedReport },
       17: { ...base, id: 17, status: 'done', verdict: availabilityReport.verdict, report: availabilityReport, cost: '17' },
       18: { ...base, id: 18, status: 'done', verdict: zeroSentReport.verdict, report: zeroSentReport, cost: '18' },
+      19: {
+        ...base, id: 19, status: 'done', score: null, verdict: '通过', cost: '19',
+        report: {
+          ...v3Report,
+          rule_version: 'quality-v3.3',
+          verdict: '通过',
+          quality_checks: [
+            { number: 1, layer: '进模型前', title: '可请求性', status: 'pass', items: [{ key: 'availability', title: '可请求性', status: 'pass', summary: '首次可用 38/38' }] },
+            { number: 6, layer: '模型本身', title: '难递推正确率', status: 'info', items: [{ key: 'reasoning_answers', title: '难递推正确率', status: 'info', summary: '难递推答对 5/5（计划 5 题）；未扩测' }] },
+            {
+              number: 11, layer: '输出与计量', title: '账面', status: 'warn',
+              items: [
+                { key: 'output_usage', title: '输出计量', status: 'unknown', summary: '3 个长输出样本；缺同条件计量基线', details: { samples: [{ prompt: 'Write a 400-word story', body_chars: 2100, output_tokens: 480, reasoning_tokens: 0, output_reported: true, reasoning_reported: true, reported_minus_public_text: 5 }] } },
+                { key: 'cache', title: '缓存上报', status: 'warn', summary: '缓存链里有 2 轮命中数不是 128 的整数倍', details: { chain_rows: [{ turn: 1, input: 20000, cached: 0, input_reported: true, cache_reported: true }], fresh_session_control: { input: 20050, cached: 0, input_reported: true, cache_reported: true } } },
+              ],
+            },
+          ],
+        },
+      },
     }
     let posted = null
     let polls = 0
@@ -263,7 +282,26 @@ const path = require('node:path')
     await zeroSentDialog.locator('.ant-modal-footer').getByRole('button', { name: /关\s*闭/ }).click()
     await zeroSentDialog.waitFor({ state: 'hidden' })
 
-    console.log('PASS: v3 quality blocks/rules/samples, availability summary, v3 fingerprint, aborted result, legacy quick/full/quality, failure evidence, model picker accepts any configured address')
+    // v3.3 11 项报告：三层展示、顶部区分异常项、多子项优先摘要、新会话对照可读文本（无裸 JSON）
+    fixtureRuns = [reports[19]]
+    await page.reload()
+    await page.getByText('检测记录', { exact: true }).waitFor()
+    await page.locator('tbody tr.ant-table-row').filter({ hasText: '$19.0000' }).first().click()
+    const v33Dialog = page.getByRole('dialog')
+    await v33Dialog.getByText('进模型前', { exact: true }).waitFor()
+    await v33Dialog.getByText('模型本身', { exact: true }).waitFor()
+    await v33Dialog.getByText('输出与计量', { exact: true }).waitFor()
+    await v33Dialog.getByText('11. 账面 · 需关注', { exact: true }).waitFor()
+    // 第 11 项折叠标题应直接展示异常子项（缓存）的摘要，而不是第 1 个子项
+    await v33Dialog.getByText('缓存链里有 2 轮命中数不是 128 的整数倍', { exact: true }).waitFor()
+    await v33Dialog.getByText('11. 账面', { exact: true }).click()
+    await v33Dialog.getByText('缓存上报', { exact: true }).click()
+    await v33Dialog.getByText('新会话对照：输入 20050 · 缓存读取 0', { exact: true }).waitFor()
+    assert.equal(await v33Dialog.getByText(/"input_reported"/).count(), 0)
+    await v33Dialog.locator('.ant-modal-footer').getByRole('button', { name: /关\s*闭/ }).click()
+    await v33Dialog.waitFor({ state: 'hidden' })
+
+    console.log('PASS: v3 quality blocks/rules/samples, v3.3 11-point layered report, availability summary, v3 fingerprint, aborted result, legacy quick/full/quality, failure evidence, model picker accepts any configured address')
   } finally {
     await browser.close()
     server.kill()

@@ -28,6 +28,9 @@ func (p *plan) cacheChain(tokensPerSentence int) {
 		p.add(Request{Item: "chain", Prompt: prompt, History: append([]Turn(nil), history...), MaxTokens: 16})
 		history = append(history, Turn{User: prompt, Assistant: fmt.Sprint(a + b)})
 	}
+	if p.spec.Mode == ModeQuality && !p.legacy {
+		p.add(Request{Item: "cache_control", Session: Sessions + 101, Prompt: history[0].User, MaxTokens: 16})
+	}
 }
 
 // judgeChain：每轮命中的缓存 ÷ 上一轮的全部输入。上游原样报时接近 100%（OpenAI 按 128 token 一块命中，只差最后不满一块的部分）。

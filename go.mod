@@ -9,6 +9,7 @@ require (
 	github.com/refraction-networking/utls v1.8.2
 	github.com/shopspring/decimal v1.5.0
 	github.com/stripe/stripe-go/v81 v81.4.0
+	github.com/tiktoken-go/tokenizer v0.10.0
 	github.com/waffo-com/waffo-go v1.3.2
 	github.com/waffo-com/waffo-pancake-sdk-go v0.16.0
 	golang.org/x/crypto v0.58.0
@@ -19,6 +20,7 @@ require (
 
 require (
 	github.com/andybalholm/brotli v1.0.6 // indirect
+	github.com/dlclark/regexp2/v2 v2.5.1 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect

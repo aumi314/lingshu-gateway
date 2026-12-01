@@ -77,23 +77,21 @@ func TestQualityTool(t *testing.T) {
 }
 
 func TestQualityMetricsUsesOnlyShortVisibleSamples(t *testing.T) {
-	long := Call{Item: "reasoning", Text: "1", VisibleFirstMS: 9000, VisibleLastMS: 10000, VisibleEvents: 8, OutputTokens: 90, UsageReported: true, ReasoningReported: true}
-	short := long
-	short.Item, short.VisibleFirstMS, short.VisibleLastMS, short.OutputTokens, short.ReasoningTokens = "instruction", 300, 900, 20, 2
-	lateTokenProbe := short
-	lateTokenProbe.Item, lateTokenProbe.VisibleFirstMS, lateTokenProbe.OutputTokens = "tokens", 8000, 100
-	calls := []Call{{Item: "tokens", Error: "HTTP 403"}, {Item: "tokens", Error: "HTTP 403"}, {Item: "tokens", Error: "HTTP 403"}, lateTokenProbe, long, short}
-	metrics, _ := qualityMetrics(calls, false)
-	if metrics["ttft_samples"] != 1 || metrics["output_tps_samples"] != 0 || metrics["first_token_ms"] != 300 || metrics["output_tps_missing_reason"] == nil {
-		t.Fatalf("short sample metrics: %+v", metrics)
+	short := Call{Item: "instruction", Text: "1", VisibleFirstMS: 300}
+	long := Call{Item: "long_output", Text: "abcdefghij", FirstEventMS: 20}
+	long.RecordVisible("ab", time.Second)
+	long.RecordVisible("cdefghij", 2*time.Second)
+	metrics, _ := qualityMetrics([]Call{short, long}, false)
+	if metrics["ttft_samples"] != 1 || metrics["first_token_ms"] != 300 || metrics["long_first_token_ms"] != 1000 || metrics["chars_per_sec"] != 8.0 {
+		t.Fatalf("metrics: %+v", metrics)
 	}
-	short.OutputTokens = 32
+	long.OutputTokens = 1000000
 	metrics, _ = qualityMetrics([]Call{short, long}, false)
-	if metrics["output_tps_samples"] != 1 || metrics["tokens_per_sec"] != 50.0 {
-		t.Fatalf("output speed: %+v", metrics)
+	if metrics["chars_per_sec"] != 8.0 {
+		t.Fatalf("upstream usage changed speed: %+v", metrics)
 	}
-	metrics, _ = qualityMetrics([]Call{long}, false)
-	if metrics["ttft_samples"] != 0 || metrics["ttft_missing_reason"] == nil || metrics["output_tps_missing_reason"] == nil {
+	metrics, _ = qualityMetrics([]Call{{Item: "long_output", Text: "whole"}}, false)
+	if metrics["ttft_samples"] != 0 || metrics["output_cps_samples"] != 0 || metrics["output_cps_missing_reason"] == nil {
 		t.Fatalf("missing reasons: %+v", metrics)
 	}
 }
@@ -109,7 +107,7 @@ func TestQualityReportTimeoutAndRuleSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.StopReason != "timeout" || report.StopMessage == "" || report.Verdict != "无法判定" || report.Score != nil ||
-		report.FormatVersion != 3 || report.RuleVersion != "quality-v3.2" || report.BaselineID == "" || report.Counts != (RunCounts{Planned: 38, Skipped: 38}) {
+		report.FormatVersion != 3 || report.RuleVersion != "quality-v3.3" || report.BaselineID == "" || report.Counts != (RunCounts{Planned: 38, Skipped: 38}) {
 		t.Fatalf("timeout report: stop=%s verdict=%s counts=%+v", report.StopReason, report.Verdict, report.Counts)
 	}
 	rules := map[string]ReportRule{}
@@ -139,7 +137,7 @@ func TestQualityQuotaKeepsCompletedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.StopReason != "quota" || report.Verdict != "不通过" || report.Score != nil ||
-		report.Counts != (RunCounts{Planned: 38, Sent: 37, Completed: 34, Failed: 3, Skipped: 1}) {
+		report.Counts != (RunCounts{Planned: 68, Sent: 66, Completed: 63, Failed: 3, Skipped: 2}) {
 		t.Fatalf("quota report: stop=%s verdict=%s counts=%+v", report.StopReason, report.Verdict, report.Counts)
 	}
 	if item := findQualityItem(report.Blocks[0].Items, "reasoning_usage"); item.Status != Fail {
@@ -169,7 +167,7 @@ func TestSyntheticQualityCases(t *testing.T) {
 	t.Run("超超", func(t *testing.T) {
 		answers := findQualityItem(reasoning(false, 3), "reasoning_answers")
 		injection := qualityInjection([]Call{qualityAnchorCall(9845 + 18800)}, Spec{Disguise: true, TemplateHash: "4468e298e601"})
-		if answers.Status != Info || !strings.Contains(answers.Summary, "递推错 3/5") || injection.Status != Warn || injection.Details["extra_tokens"] != int64(18800) {
+		if answers.Status != Unknown || !strings.Contains(answers.Summary, "难递推答对 2/5") || injection.Status != Warn || injection.Details["extra_tokens"] != int64(18800) {
 			t.Errorf("answers=%+v injection=%+v", answers, injection)
 		}
 	})
@@ -182,15 +180,36 @@ func TestSyntheticQualityCases(t *testing.T) {
 	t.Run("pikaqiu", func(t *testing.T) {
 		answers := findQualityItem(reasoning(false, 1), "reasoning_answers")
 		item := qualityCache([]Call{qualityChainCall(21400, 0), qualityChainCall(22927, 20864), qualityChainCall(24475, 22272), qualityChainCall(26303, 23936)}, false)
-		if answers.Status != Info || !strings.Contains(answers.Summary, "递推错 1/5") || item.Status != Pass || !strings.Contains(item.Summary, "91.0%") {
+		if answers.Status != Unknown || !strings.Contains(answers.Summary, "难递推答对 4/5") || item.Status != Pass || !strings.Contains(item.Summary, "91.0%") {
 			t.Errorf("answers=%+v cache=%+v", answers, item)
 		}
 	})
 	t.Run("kirisame", func(t *testing.T) {
 		items := reasoning(true, 0)
 		signature, answers := findQualityItem(items, "reasoning_signature"), findQualityItem(items, "reasoning_answers")
-		if signature.Status != Pass || answers.Status != Info || !strings.Contains(answers.Summary, "总答对 4/4") {
+		if signature.Status != Pass || answers.Status != Unknown || !strings.Contains(answers.Summary, "难递推答对 5/5") {
 			t.Errorf("signature=%+v answers=%+v", signature, answers)
 		}
 	})
+}
+
+func TestElevenChecksAndNeedleSingleAttempt(t *testing.T) {
+	ctx := context.Background()
+	sent := 0
+	_, _ = retryCall(ctx, func(context.Context, Request) Call { sent++; return Call{HTTPStatus: 504, Error: "timeout"} }, Request{Item: "needle"}, func(Call, string) {}, true)
+	if sent != 1 {
+		t.Fatalf("needle sent %d times", sent)
+	}
+	r, err := Run(ctx, func(_ context.Context, r Request) Call { return Call{Text: "1", Done: true} }, Spec{Baseline: "gpt-6.1-sol", Mode: ModeQuality, Seed: 9}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.QualityChecks) != 11 || r.Score != nil {
+		t.Fatalf("report contract: %d", len(r.QualityChecks))
+	}
+	for i, c := range r.QualityChecks {
+		if c.Number != i+1 || len(c.Items) == 0 {
+			t.Fatalf("check %d: %+v", i, c)
+		}
+	}
 }

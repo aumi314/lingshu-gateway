@@ -2,7 +2,7 @@ package probe
 
 const (
 	reportFormatVersion = 3
-	qualityRuleVersion  = "quality-v3.2"
+	qualityRuleVersion  = "quality-v3.3"
 	capabilityBlock     = "capability"
 	billingBlock        = "billing"
 	experienceBlock     = "experience"
@@ -40,14 +40,15 @@ var qualityRules = map[string]ReportRule{
 		Thresholds: map[string]int64{"tolerance_tokens": 1, "coverage_numerator": 2, "coverage_denominator": 3, "match_numerator": 5, "match_denominator": 6, "mismatch_cutoff_pct": 50, "fixed_offset_min_samples": 2},
 		Evidence:   "比较探针与同轮基准请求的输入差值，固定偏差单列", Source: "internal/probe/data/baselines/ · token_deltas", State: decidable, Required: true},
 	"reasoning_coverage": {Block: capabilityBlock, Title: "推理样本覆盖", AppliesTo: "GPT / Responses medium；Claude / Messages high",
-		Thresholds: map[string]int64{"gpt_min_valid": 7, "gpt_min_recurrence": 4, "claude_min_valid": 3, "claude_min_recurrence": 2},
+		Thresholds: map[string]int64{"initial": reasoningInitial, "expanded": reasoningExpanded, "wrong_to_expand": 2},
 		Evidence:   "按实发强度统计完整作答的样本及递推覆盖", Source: "docs/decisions.md · 推理判定", State: decidable, Required: true},
+	"reasoning_mode": {Block: capabilityBlock, Title: "推理开关", AppliesTo: "GPT / Responses 与 Claude / Messages", Evidence: "明确关闭后仍出现推理用量或思考块判异常；默认行为仅记录", Source: "docs/decisions.md · 推理模式", State: decidable},
 	"reasoning_usage": {Block: capabilityBlock, Title: "推理用量", AppliesTo: "GPT / Responses medium；Claude / Messages high",
 		Thresholds: map[string]int64{"min_reasoning_tokens": 1}, Evidence: "完整作答却上报零推理为失败；未上报用量单列", Source: "docs/decisions.md · 推理判定", State: decidable, Required: true},
 	"reasoning_signature": {Block: capabilityBlock, Title: "Thinking 签名", AppliesTo: "Claude / Messages high",
 		Thresholds: map[string]int64{"min_signed_blocks": 1}, Evidence: "完整作答需带非空 thinking 签名", Source: "docs/decisions.md · 推理判定", State: decidable, Required: true},
-	"reasoning_answers": {Block: capabilityBlock, Title: "推理答题观察", AppliesTo: "GPT / Responses medium；Claude / Messages high",
-		Evidence: "对照当场生成的标准答案，按题型展示有效分母", Source: "internal/probe/data/suite.json · math", State: observation},
+	"reasoning_answers": {Block: capabilityBlock, Title: "难递推正确率", AppliesTo: "GPT / Responses medium；Claude / Messages high",
+		Evidence: "随机抽取同型号同模板同强度官方预做题，5 题错 2 题触发扩测；缺基线仅观察", Source: "internal/probe/data/reasoning-bank.json", State: observation},
 	"instruction": {Block: capabilityBlock, Title: "指令遵循", AppliesTo: "GPT / Responses 与 Claude / Messages",
 		Evidence: "核对冲突题的随机暗号和无冲突对照的结尾标记", Source: "docs/decisions.md · 指令遵循", State: decidable, Required: true},
 	"needle_answer": {Block: capabilityBlock, Title: "长上下文 · 编号找回", AppliesTo: "GPT / Responses 与 Claude / Messages",
@@ -67,9 +68,10 @@ var qualityRules = map[string]ReportRule{
 		Evidence: "统计可见正文中出现的零宽字符", Source: "本次检测调用记录", State: observation},
 	"search": {Block: experienceBlock, Title: "搜索痕迹", AppliesTo: "GPT / Responses 与 Claude / Messages",
 		Evidence: "检查回答中的搜索来源标记", Source: "本次检测调用记录", State: observation},
-	"speed": {Block: experienceBlock, Title: "短题测速", AppliesTo: "两种协议的基准短题和指令题",
-		Thresholds: map[string]int64{"min_output_tokens": 20, "min_visible_events": 2, "min_stream_ms": 300},
-		Evidence:   "以首个可见正文事件计首字，使用可见正文流时间窗估算输出速度", Source: "本次检测可见正文流事件", State: observation},
+	"first_token": {Block: experienceBlock, Title: "首字", AppliesTo: "短题与长输出", Evidence: "首个事件与首个可见正文分别计时，分组中位数及范围", Source: "本次实测流事件", State: observation},
+	"speed": {Block: experienceBlock, Title: "输出速度", AppliesTo: "短基准题与三道长输出题",
+		Thresholds: map[string]int64{"min_visible_events": 2, "min_stream_ms": 300}, Evidence: "首字取首个可见正文；速度以首块之后新增字符除以正文时间窗", Source: "本次检测可见正文流事件", State: observation},
+	"output_usage": {Block: billingBlock, Title: "输出报数", AppliesTo: "长输出题", Evidence: "独立统计正文字符，并列上游用量及推理用量", Source: "本次检测长输出原始记录", State: observation},
 }
 
 func qualityVerdict(items []Item) string {

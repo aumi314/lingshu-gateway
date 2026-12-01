@@ -21,6 +21,9 @@ import (
 // 有伪装配置时请求和真实 Codex 0.160 同形：input 前缀是工具、开发者说明和环境，会话元数据进请求头和 client_metadata，
 // 完整伪装通常不传 temperature、max_output_tokens；指令题单独设置输出上限。
 func (h *Handler) ProbeResponses(ctx context.Context, ch *store.Channel, upstreamModel, session string, req probe.Request) probe.Call {
+	if req.Item == "needle" && req.DisguiseSet && req.FullDisguise {
+		return h.probeResponsesOnce(ctx, ch, upstreamModel, session, req)
+	}
 	return effortFallback(ctx, req, func(r probe.Request) probe.Call { return h.probeResponsesOnce(ctx, ch, upstreamModel, session, r) })
 }
 
@@ -72,7 +75,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 			body["max_output_tokens"] = max(req.MaxTokens, 16) // Responses 协议下限 16
 		}
 	}
-	if req.Item == "instruction" && req.MaxTokens > 0 {
+	if (req.Item == "instruction" || req.Item == "long_output" || req.Item == "reasoning_off") && req.MaxTokens > 0 {
 		body["max_output_tokens"] = req.MaxTokens
 	}
 	if len(reasoning) > 0 {
@@ -158,12 +161,14 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 			Text string `json:"text"`
 		} `json:"content"`
 	}
+	argDeltas := map[int]string{}
 	var final []item // response.completed 里的完整输出：工具调用以它为准，正文没收到增量时也从这里取
 	parse := func(data []byte) {
 		var ev struct {
-			Type     string `json:"type"`
-			Delta    string `json:"delta"`
-			Response struct {
+			Type        string `json:"type"`
+			Delta       string `json:"delta"`
+			OutputIndex int    `json:"output_index"`
+			Response    struct {
 				ID          string `json:"id"`
 				Model       string `json:"model"`
 				Status      string `json:"status"`
@@ -177,6 +182,11 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 		}
 		if json.Unmarshal(data, &ev) != nil {
 			return
+		}
+		if ev.Type != "" {
+			if n := len(c.EventTypes); n == 0 || c.EventTypes[n-1] != ev.Type {
+				c.EventTypes = append(c.EventTypes, ev.Type)
+			}
 		}
 		if ev.Response.ID != "" {
 			c.ID = ev.Response.ID
@@ -195,6 +205,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 			c.RecordVisible(ev.Delta, time.Since(start))
 			out.WriteString(ev.Delta)
 		case "response.function_call_arguments.delta":
+			argDeltas[ev.OutputIndex] += ev.Delta
 			if c.FirstTokenMS == 0 {
 				c.FirstTokenMS = max(int(time.Since(start).Milliseconds()), 1)
 			}
@@ -230,6 +241,9 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 				}
 				break
 			}
+			if c.FirstEventMS == 0 {
+				c.FirstEventMS = max(int(time.Since(start).Milliseconds()), 1)
+			}
 			c.Events++
 			tracker.ObserveEvent(ev.Data)
 			parse(ev.Data)
@@ -255,9 +269,25 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 		}
 	}
 	c.Text = out.String()
+	var finalText strings.Builder
 	for _, it := range final {
+		if it.Type == "message" {
+			for _, part := range it.Content {
+				if part.Type == "output_text" {
+					finalText.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	if c.Done && c.Text != "" && finalText.Len() > 0 && c.Text != finalText.String() {
+		c.ProtocolIssues = append(c.ProtocolIssues, "流式正文与最终正文不一致")
+	}
+	for i, it := range final {
 		switch it.Type {
 		case "function_call":
+			if delta, ok := argDeltas[i]; ok && c.Done && delta != it.Arguments {
+				c.ProtocolIssues = append(c.ProtocolIssues, "工具参数流式分片与最终参数不一致")
+			}
 			c.ToolCalls = append(c.ToolCalls, probe.ToolCall{Name: it.Name, Arguments: it.Arguments})
 		case "custom_tool_call":
 			c.ToolCalls = append(c.ToolCalls, probe.ToolCall{Name: it.Name, Arguments: it.Input})
