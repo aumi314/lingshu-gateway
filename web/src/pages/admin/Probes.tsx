@@ -200,7 +200,7 @@ export default function Probes() {
               })} />
           </Form.Item>
           <Space>
-            <Tooltip title={t('约 15–34 个计划请求，观察能力、账和兼容性', 'About 15–34 planned requests covering capability, billing and compatibility')}>
+            <Tooltip title={t('约 24–38 个计划请求（触发扩测时最多增加 30 个），按 11 项分层检查链路、模型与计量', 'About 24–38 planned requests (up to +30 on expansion), covering 11 layered checks')}>
               <Button type="primary" loading={startingMode === 'quality'} disabled={!!startingMode} onClick={() => void start('quality')}>{t('渠道质量测试', 'Channel quality')}</Button>
             </Tooltip>
             <Tooltip title={t('约 390–693 个短请求，按答案分布计算型号匹配度', 'About 390–693 short requests to score model similarity from answer distributions')}>
@@ -420,17 +420,61 @@ function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol:
           {v3 && r.counts && <div className="muted" style={{ marginBottom: 12 }}>{t(`计划 ${r.counts.planned} · 已发 ${r.counts.sent} · 完成 ${r.counts.completed} · 失败 ${r.counts.failed} · 跳过 ${r.counts.skipped}`, `Planned ${r.counts.planned} · Sent ${r.counts.sent} · Completed ${r.counts.completed} · Failed ${r.counts.failed} · Skipped ${r.counts.skipped}`)}</div>}
           {r.availability && <AvailabilityLine availability={r.availability} />}
           {r.stop_call_index != null && <div className="muted" style={{ marginBottom: 12 }}>{t(`中止于第 ${r.stop_call_index + 1} 个请求；已完成样本仍参与结论`, `Stopped at request ${r.stop_call_index + 1}; completed samples still contribute to the verdict`)}</div>}
-          {v3 && !isFingerprint && r.quality_checks?.length ? <>
-            <Typography.Text strong>{t('异常与未测成 / 不可核验', 'Anomalies and unavailable evidence')}</Typography.Text>
-            <Space wrap style={{margin: '8px 0 16px'}}>
-              {r.quality_checks.filter(c => ['warn','fail','unknown'].includes(c.status)).map(c => <Tag key={c.number} color={statusColor[c.status]}>{c.number}. {c.title} · {statusText[c.status]}</Tag>)}
-              {!r.quality_checks.some(c => ['warn','fail','unknown'].includes(c.status)) && <Typography.Text type="secondary">{t('本次未观察到异常', 'No anomaly observed in this run')}</Typography.Text>}
-            </Space>
-            {['进模型前','模型本身','输出与计量'].map(layer => <div key={layer} style={{marginBottom: 16}}>
-              <Typography.Text strong>{layer}</Typography.Text>
-              {r.quality_checks!.filter(c => c.layer === layer).map(c => <Collapse key={c.number} size="small" ghost items={[{key:String(c.number),label:<Space wrap><span>{c.number}. {c.title}</span><Tag color={statusColor[c.status]}>{statusText[c.status]}</Tag><Typography.Text type="secondary">{c.items[0]?.summary}</Typography.Text></Space>,children:list(c.items)}]} />)}
-            </div>)}
-          </> : v3 && !isFingerprint ? (r.blocks ?? []).map((block) => (
+          {v3 && !isFingerprint && r.quality_checks?.length ? (() => {
+            const anomalies = r.quality_checks!.filter((c) => c.status === 'fail' || c.status === 'warn')
+            const unavailable = r.quality_checks!.filter((c) => c.status === 'unknown')
+            const layers: [string, string][] = [
+              ['进模型前', t('进模型前', 'Before model')],
+              ['模型本身', t('模型本身', 'Model')],
+              ['输出与计量', t('输出与计量', 'Output & billing')],
+            ]
+            return (
+              <>
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ marginBottom: 6 }}>
+                    <Typography.Text strong>{t('异常项', 'Anomalies')}</Typography.Text>
+                    <Space wrap style={{ marginLeft: 8 }}>
+                      {anomalies.length > 0
+                        ? anomalies.map((c) => <Tag key={c.number} color={statusColor[c.status]}>{c.number}. {c.title} · {statusText[c.status]}</Tag>)
+                        : <Typography.Text type="secondary">{t('本次未观察到异常', 'No anomaly observed in this run')}</Typography.Text>}
+                    </Space>
+                  </div>
+                  {unavailable.length > 0 && (
+                    <div>
+                      <Typography.Text type="secondary">{t('未测成 / 不可核验', 'Unavailable / unverified')}：</Typography.Text>
+                      <Space wrap style={{ marginLeft: 4 }}>
+                        {unavailable.map((c) => <Tag key={c.number}>{c.number}. {c.title}</Tag>)}
+                      </Space>
+                    </div>
+                  )}
+                </div>
+                {layers.map(([layerKey, layerLabel]) => (
+                  <div key={layerKey} style={{ marginBottom: 16 }}>
+                    <Typography.Text strong>{layerLabel}</Typography.Text>
+                    {r.quality_checks!.filter((c) => c.layer === layerKey).map((c) => (
+                      <Collapse
+                        key={c.number}
+                        size="small"
+                        ghost
+                        items={[{
+                          key: String(c.number),
+                          label: (
+                            <div style={{ display: 'flex', gap: 10, alignItems: 'baseline' }}>
+                              <span>{statusIcon[c.status]}</span>
+                              <span style={{ minWidth: 110, fontWeight: 500 }}>{c.number}. {c.title}</span>
+                              <Typography.Text type="secondary" style={{ flex: 1 }}>{checkSummary(c)}</Typography.Text>
+                              <Tag color={statusColor[c.status]}>{statusText[c.status]}</Tag>
+                            </div>
+                          ),
+                          children: list(c.items),
+                        }]}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </>
+            )
+          })() : v3 && !isFingerprint ? (r.blocks ?? []).map((block) => (
             <div key={block.key} style={{ marginBottom: 12 }}>
               <Typography.Text strong>{block.title}</Typography.Text>
               {block.verdict && <Typography.Text style={{ marginLeft: 8 }}>{block.verdict}</Typography.Text>}
@@ -532,8 +576,24 @@ function Details({ item }: { item: Item }) {
         {title:t('实测 / 参考 报数与公开分词差','Measured / reference usage gap'),render:(_,x)=>fmt(x.reported_minus_public_text)+' / '+fmt(x.reference?.reported_minus_public_text)}
       ]}/>}
       {cmp.note && <Typography.Text type="secondary">{cmp.note}</Typography.Text>}
-      <Collapse ghost size="small" items={[{key:'raw',label:t('原始证据','Raw evidence'),children:<pre style={{margin:0,whiteSpace:'pre-wrap',fontSize:12}}>{JSON.stringify(d,null,2)}</pre>}]}/>
     </Space>
+  }
+  if (Array.isArray(d.samples) && item.key === 'output_usage') {
+    const samples = d.samples as { prompt?: string; body_chars?: number; output_tokens?: number; reasoning_tokens?: number; output_reported?: boolean; reasoning_reported?: boolean; reported_minus_public_text?: number; inconsistent_reported_usage?: boolean }[]
+    return (
+      <Table
+        size="small"
+        pagination={false}
+        rowKey={(_, i) => String(i)}
+        dataSource={samples}
+        columns={[
+          { title: t('题目', 'Prompt'), render: (_, x) => <Tooltip title={x.prompt}>{short(x.prompt ?? '—', 36)}</Tooltip> },
+          { title: t('可见字符', 'Visible chars'), dataIndex: 'body_chars', render: (v) => v ?? '—' },
+          { title: t('上报输出 / 推理', 'Reported out / reasoning'), render: (_, x) => `${x.output_reported ? x.output_tokens : '—'} / ${x.reasoning_reported ? x.reasoning_tokens : '—'}` },
+          { title: t('报数与公开分词差', 'Usage minus public tokens'), dataIndex: 'reported_minus_public_text', render: (v) => typeof v === 'number' ? v : '—' },
+        ]}
+      />
+    )
   }
   if (Array.isArray(d.ranking)) {
     const sessions = (d.sessions ?? []) as { session: number; nearest: string; odd: boolean; baseline_distance: number; ranking: { model: string; distance: number }[] }[]
@@ -565,9 +625,19 @@ function Details({ item }: { item: Item }) {
   }
   if (Array.isArray(d.chain_rows)) {
     const rows = d.chain_rows as { turn: number; input: number; cached: number; input_reported: boolean; cache_reported: boolean; issue?: string }[]
-    return <Space direction="vertical" size={2}>{rows.map((row) => (
-      <span key={row.turn}>{t(`第 ${row.turn} 轮`, `Turn ${row.turn}`)}：{t('输入', 'Input')} {row.input_reported ? row.input : '—'} · {t('缓存读取', 'Cache read')} {row.cache_reported ? row.cached : '—'}{row.issue && ` · ${row.issue}`}</span>
-    ))}{d.fresh_session_control != null && <span>{t("新会话对照", "Fresh-session control")}：{JSON.stringify(d.fresh_session_control)}</span>}</Space>
+    const fc = d.fresh_session_control as { input?: number; cached?: number; input_reported?: boolean; cache_reported?: boolean; issue?: string } | undefined
+    return (
+      <Space direction="vertical" size={2}>
+        {rows.map((row) => (
+          <span key={row.turn}>{t(`第 ${row.turn} 轮`, `Turn ${row.turn}`)}：{t('输入', 'Input')} {row.input_reported ? row.input : '—'} · {t('缓存读取', 'Cache read')} {row.cache_reported ? row.cached : '—'}{row.issue && ` · ${row.issue}`}</span>
+        ))}
+        {fc && (
+          <span>
+            {t('新会话对照', 'Fresh-session control')}：{t('输入', 'Input')} {fc.input_reported ? fc.input : '—'} · {t('缓存读取', 'Cache read')} {fc.cache_reported ? fc.cached : '—'}{fc.issue && ` · ${fc.issue}`}
+          </span>
+        )}
+      </Space>
+    )
   }
   if (Array.isArray(d.problems)) {
     return (
@@ -586,6 +656,20 @@ function Details({ item }: { item: Item }) {
     )
   }
   return <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{JSON.stringify(d, null, 2)}</pre>
+}
+
+function checkSummary(check: { status: Status; items: Item[] }): string {
+  const rank: Record<Status, number> = { fail: 5, warn: 4, unknown: 3, pass: 2, info: 1, na: 0 }
+  const items = check.items.filter((it) => it.summary)
+  if (!items.length) return ''
+  const severe = items.filter((it) => it.status === 'fail' || it.status === 'warn').sort((a, b) => rank[b.status] - rank[a.status])
+  const picked = severe.length > 0
+    ? severe
+    : check.status === 'unknown'
+      ? items.filter((it) => it.status === 'unknown')
+      : items
+  const shown = (picked.length > 0 ? picked : items).slice(0, 2).map((it) => it.summary)
+  return shown.join('；')
 }
 
 function short(s: string, n: number) {
