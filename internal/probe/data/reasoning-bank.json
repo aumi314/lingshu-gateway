@@ -577,6 +577,289 @@
           "collected_on": "2026-11-28"
         }
       ]
+    },
+    {
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "template_hash": "004be1099a04",
+      "source": "kirisame (channel 23)",
+      "questions": [
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 16 and x(k+1) = (20*x(k)^2 + 11*x(k) + 30) mod 1009. What is x164? Answer with the number only.",
+          "answer": 58,
+          "official_answer": 58,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 31 and x(k+1) = (27*x(k)^2 + 12*x(k) + 24) mod 1013. What is x202? Answer with the number only.",
+          "answer": 920,
+          "official_answer": 920,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 4 and x(k+1) = (10*x(k)^2 + 8*x(k) + 19) mod 1009. What is x237? Answer with the number only.",
+          "answer": 943,
+          "official_answer": 943,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 2 and x(k+1) = (6*x(k)^2 + 15*x(k) + 1) mod 1009. What is x223? Answer with the number only.",
+          "answer": 328,
+          "official_answer": 328,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 8 and x(k+1) = (26*x(k)^2 + 25*x(k) + 16) mod 1009. What is x296? Answer with the number only.",
+          "answer": 207,
+          "official_answer": 207,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 8 and x(k+1) = (29*x(k)^2 + 16*x(k) + 13) mod 997. What is x212? Answer with the number only.",
+          "answer": 141,
+          "official_answer": 141,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 46 and x(k+1) = (16*x(k)^2 + 17*x(k) + 13) mod 1009. What is x265? Answer with the number only.",
+          "answer": 378,
+          "official_answer": 378,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 17 and x(k+1) = (4*x(k)^2 + 3*x(k) + 5) mod 997. What is x297? Answer with the number only.",
+          "answer": 643,
+          "official_answer": 643,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 44 and x(k+1) = (3*x(k)^2 + 22*x(k) + 11) mod 1009. What is x212? Answer with the number only.",
+          "answer": 774,
+          "official_answer": 774,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 35 and x(k+1) = (5*x(k)^2 + 27*x(k) + 18) mod 997. What is x245? Answer with the number only.",
+          "answer": 643,
+          "official_answer": 643,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 46 and x(k+1) = (24*x(k)^2 + 23*x(k) + 30) mod 1009. What is x167? Answer with the number only.",
+          "answer": 909,
+          "official_answer": 909,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 15 and x(k+1) = (20*x(k)^2 + 13*x(k) + 28) mod 997. What is x179? Answer with the number only.",
+          "answer": 77,
+          "official_answer": 77,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 39 and x(k+1) = (3*x(k)^2 + 10*x(k) + 7) mod 1013. What is x243? Answer with the number only.",
+          "answer": 629,
+          "official_answer": 629,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 28 and x(k+1) = (3*x(k)^2 + 27*x(k) + 2) mod 1009. What is x261? Answer with the number only.",
+          "answer": 1000,
+          "official_answer": 1000,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 43 and x(k+1) = (26*x(k)^2 + 26*x(k) + 27) mod 997. What is x284? Answer with the number only.",
+          "answer": 473,
+          "official_answer": 473,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 9 and x(k+1) = (22*x(k)^2 + 23*x(k) + 29) mod 1013. What is x297? Answer with the number only.",
+          "answer": 831,
+          "official_answer": 831,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 20 and x(k+1) = (16*x(k)^2 + 15*x(k) + 16) mod 1013. What is x177? Answer with the number only.",
+          "answer": 705,
+          "official_answer": 705,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 2 and x(k+1) = (17*x(k)^2 + 30*x(k) + 25) mod 997. What is x196? Answer with the number only.",
+          "answer": 676,
+          "official_answer": 33,
+          "official_correct": false,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 32 and x(k+1) = (10*x(k)^2 + 18*x(k) + 28) mod 1009. What is x288? Answer with the number only.",
+          "answer": 17,
+          "official_answer": 17,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 3 and x(k+1) = (28*x(k)^2 + 8*x(k) + 9) mod 1009. What is x224? Answer with the number only.",
+          "answer": 285,
+          "official_answer": 285,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 4 and x(k+1) = (2*x(k)^2 + 2*x(k) + 4) mod 1013. What is x238? Answer with the number only.",
+          "answer": 364,
+          "official_answer": 364,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 32 and x(k+1) = (6*x(k)^2 + 26*x(k) + 5) mod 997. What is x185? Answer with the number only.",
+          "answer": 540,
+          "official_answer": 540,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 8 and x(k+1) = (8*x(k)^2 + 1*x(k) + 17) mod 1009. What is x251? Answer with the number only.",
+          "answer": 472,
+          "official_answer": 472,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 5 and x(k+1) = (27*x(k)^2 + 26*x(k) + 8) mod 1009. What is x202? Answer with the number only.",
+          "answer": 542,
+          "official_answer": 542,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        },
+        {
+          "kind": "recurrence_hard",
+          "question": "Let x1 = 44 and x(k+1) = (30*x(k)^2 + 13*x(k) + 28) mod 997. What is x265? Answer with the number only.",
+          "answer": 697,
+          "official_answer": 697,
+          "official_correct": true,
+          "holdout": false,
+          "manifest_sha256": "454bf276438fac4d5a9726818394ecaed9d2225f2cadd8cf45676f806447d943",
+          "result_sha256": "9eea2938396038bb2163cf10583146e047d8d1cf5dccaca24fb626a65a0de9b6",
+          "collected_on": "2026-12-01"
+        }
+      ]
     }
   ]
 }

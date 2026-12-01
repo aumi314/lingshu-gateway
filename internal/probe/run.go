@@ -917,6 +917,7 @@ func finalize(r *Report, hint string) {
 // templateBases：完整伪装下官方基准请求（标定时用 "Reply with exactly: ok"；现在换成加法题，多约 8 个 token，在 ±150 容差内）报的输入 token，按模板 hash 对应（docs/research/model-probe.md、claude-probe.md）。
 // 换了伪装模板 hash 就变，要重新标定：GPT 用本机 Magpie 的 codex/*，Claude 在 DMIT 上跑 /root/lingshu-probe/calib_claude.py。
 var templateBases = map[string]int{
+	"004be1099a04": 18069, // claude-code 2.1.325：kirisame 的 Opus 5.5 三次一致，2026-12-01
 	"62ac38171048": 34212, // claude-code 2.1.281：kirisame 的 Opus / Sonnet 一致，2026-11-17
 	"4468e298e601": 9845,  // codex 0.160.0：官方 sol、astra、terra、luna、6.2-sol、6.2-astra 一致，2026-11-17 / 18
 }
