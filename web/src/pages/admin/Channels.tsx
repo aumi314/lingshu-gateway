@@ -127,16 +127,55 @@ export default function Channels() {
   // 站内没有同名模型、也没有有效映射的接入模型，标红并挡住保存
   const unresolved = connectedModels.filter((name) => !modelByName.has(name) && !rows.some((row) => row.upstream === name && row.model_id !== undefined && modelByID.has(row.model_id)))
 
-  // 自动映射：只处理标红的模型，去掉一层厂商前缀、版本号里的点和连字符视为相同（openai/gpt-6.2-sol、anthropic/claude-opus-5.5），
-  // 只有唯一候选才填，拿不准的留给管理员
+  // 自动映射：只处理标红的模型。
+  // 第 1 层：去掉一层厂商前缀、版本号里的点和连字符视为相同（openai/gpt-6.2-sol、anthropic/claude-opus-5.5）；
+  // 第 2 层：若未匹配，再剥掉末尾日期、latest、preview 及推理档位后缀（low/medium/high/xhigh/thinking），不剥 flash/mini 等小模型档次；
+  // 只有唯一候选且同渠道无其他模型抢占同一站内模型时才填，拿不准的留给管理员。
   const autoMap = () => {
     const norm = (v: string) => v.trim().toLowerCase().replace(/^[^/]+\//, '').replace(/(\d)\.(?=\d)/g, '$1-')
-    const added: Row[] = []
+    const stripVariant = (v: string) => {
+      let s = norm(v)
+      const suffix = /-(?:20\d{2}(?:-?\d{2}-?\d{2})?|latest|preview|low|medium|high|xhigh|thinking)$/
+      while (suffix.test(s)) s = s.replace(suffix, '')
+      return s
+    }
+    const usedModelIDs = new Set<number>()
+    for (const name of connectedModels) {
+      const direct = modelByName.get(name)
+      if (direct) usedModelIDs.add(direct.id)
+    }
+    for (const row of rows) {
+      if (row.model_id !== undefined && modelByID.has(row.model_id)) usedModelIDs.add(row.model_id)
+    }
+    const candidates: { upstream: string; model: Model; viaVariant: boolean }[] = []
     const failed: string[] = []
     for (const name of unresolved) {
-      const hits = models.filter((m) => norm(m.name) === norm(name))
-      if (hits.length === 1) added.push({ key: rowSeq++, upstream: name, model_id: hits[0].id })
-      else failed.push(name)
+      const exact = models.filter((m) => norm(m.name) === norm(name))
+      if (exact.length === 1) {
+        candidates.push({ upstream: name, model: exact[0], viaVariant: false })
+        continue
+      }
+      const stripped = stripVariant(name)
+      if (stripped !== norm(name)) {
+        const relaxed = models.filter((m) => norm(m.name) === stripped)
+        if (relaxed.length === 1) {
+          candidates.push({ upstream: name, model: relaxed[0], viaVariant: true })
+          continue
+        }
+      }
+      failed.push(name)
+    }
+    const variantTargetCounts = new Map<number, number>()
+    for (const c of candidates) {
+      if (c.viaVariant) variantTargetCounts.set(c.model.id, (variantTargetCounts.get(c.model.id) ?? 0) + 1)
+    }
+    const added: Row[] = []
+    for (const c of candidates) {
+      if (c.viaVariant && (usedModelIDs.has(c.model.id) || (variantTargetCounts.get(c.model.id) ?? 0) > 1)) {
+        failed.push(c.upstream)
+        continue
+      }
+      added.push({ key: rowSeq++, upstream: c.upstream, model_id: c.model.id })
     }
     if (added.length) setRows((old) => [...old.filter((r) => !added.some((a) => a.upstream === r.upstream)), ...added])
     if (failed.length) message.warning(t(`已自动映射 ${added.length} 个；这些没找到唯一对应的站内模型，请手动处理：${failed.join('、')}`, `Mapped ${added.length}; no unique site model for: ${failed.join(', ')}`))
