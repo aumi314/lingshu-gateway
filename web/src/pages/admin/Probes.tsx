@@ -641,10 +641,14 @@ function Details({ item }: { item: Item }) {
   if (Array.isArray(d.chain_rows)) {
     const rows = d.chain_rows as { turn: number; input: number; cached: number; input_reported: boolean; cache_reported: boolean; issue?: string }[]
     const fc = d.fresh_session_control as { input?: number; cached?: number; input_reported?: boolean; cache_reported?: boolean; issue?: string } | undefined
+    const hitText = (input: number | undefined, cached: number | undefined, inRep?: boolean, cacheRep?: boolean) =>
+      inRep && cacheRep && input && input > 0 && cached !== undefined && cached >= 0
+        ? `（${t('命中率', 'hit rate')} ${((cached * 100) / input).toFixed(1)}%）`
+        : ''
     return (
       <Space direction="vertical" size={2}>
         {rows.map((row) => (
-          <span key={row.turn}>{t(`第 ${row.turn} 轮`, `Turn ${row.turn}`)}：{t('输入', 'Input')} {row.input_reported ? row.input : '—'} · {t('缓存读取', 'Cache read')} {row.cache_reported ? row.cached : '—'}{row.issue && ` · ${row.issue}`}</span>
+          <span key={row.turn}>{t(`第 ${row.turn} 轮`, `Turn ${row.turn}`)}：{t('输入', 'Input')} {row.input_reported ? row.input : '—'} · {t('缓存读取', 'Cache read')} {row.cache_reported ? row.cached : '—'}{row.turn > 1 && hitText(row.input, row.cached, row.input_reported, row.cache_reported)}{row.issue && ` · ${row.issue}`}</span>
         ))}
         {fc && (
           <span>
