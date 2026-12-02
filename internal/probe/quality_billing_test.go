@@ -88,8 +88,8 @@ func TestQualityCachePassesGPTChainAndBlock(t *testing.T) {
 	if len(item.Details["chain_rows"].([]map[string]any)) != 4 || item.Details["valid_pairs"] != 3 {
 		t.Errorf("链明细缺行: %+v", item.Details)
 	}
-	if !strings.Contains(item.Summary, "前缀接续率") || !strings.Contains(item.Summary, "本轮缓存占比") {
-		t.Errorf("摘要没分开写两种比例: %s", item.Summary)
+	if !strings.Contains(item.Summary, "缓存命中率") || !strings.Contains(item.Summary, "上轮续接") {
+		t.Errorf("摘要没写明缓存命中率和上轮续接: %s", item.Summary)
 	}
 	if item.Details["gpt_block_tokens"] != int64(128) {
 		t.Errorf("GPT 块大小不对: %+v", item.Details)
@@ -113,8 +113,8 @@ func TestQualityCacheSuppressesSuspectRates(t *testing.T) {
 	if len(item.Details["chain_rows"].([]map[string]any)) != 4 {
 		t.Errorf("疑点链也必须保留原始行: %+v", item.Details)
 	}
-	if !strings.Contains(item.Summary, "明细仅保留原始输入和缓存数") {
-		t.Errorf("摘要没说明派生率不可用: %s", item.Summary)
+	if !strings.Contains(item.Summary, "报数有疑点") || !strings.Contains(item.Summary, "缓存命中率") {
+		t.Errorf("摘要应标明上游自报命中率并提示报数有疑点: %s", item.Summary)
 	}
 }
 
@@ -176,8 +176,8 @@ func TestQualityCacheLowContinuationIsNotSuspect(t *testing.T) {
 	if item.Status != Pass || item.Details["rates_suppressed"] == true {
 		t.Fatalf("接续率低本身不是报数疑点: %s %+v", item.Summary, item.Details)
 	}
-	if !strings.Contains(item.Summary, "前缀接续率") || !strings.Contains(item.Summary, "本轮缓存占比") || !strings.Contains(item.Summary, "低于 97%") {
-		t.Errorf("摘要应保留两个比例并说明接续率低: %s", item.Summary)
+	if !strings.Contains(item.Summary, "缓存命中率") || !strings.Contains(item.Summary, "上轮续接") || !strings.Contains(item.Summary, "低于 97%") {
+		t.Errorf("摘要应标明缓存命中率、上轮续接并说明低于 97%%: %s", item.Summary)
 	}
 	if missing := qualityCache(nil, false); missing.Status != NotApplicable || missing.Key != "cache" {
 		t.Errorf("没有缓存请求应为不适用: %s %s", missing.Status, missing.Summary)

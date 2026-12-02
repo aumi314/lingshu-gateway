@@ -262,12 +262,16 @@ func qualityCache(calls []Call, isMessages bool) Item {
 		it.Status = Warn
 		it.Details["suspect_signals"] = signals
 		it.Details["rates_suppressed"] = true
-		it.Summary = "有疑点：" + strings.Join(signals, "；") + "；明细仅保留原始输入和缓存数"
+		prefix := "缓存报数有疑点："
+		if validPairs > 0 {
+			prefix = fmt.Sprintf("上游自报缓存命中率 %.1f%%（报数有疑点，不可轻信）：", qualityMedianFloat(inputShares))
+		}
+		it.Summary = prefix + strings.Join(signals, "；")
 		return it
 	}
 	if validPairs < plannedPairs || (validPairs == 0 && (isMessages || cached == 0 || odd > 0)) {
 		it.Status = Unknown
-		it.Summary = fmt.Sprintf("不可核验：计划 %d 组链内对照，只有 %d 组能核对；明细保留原始输入和缓存数", plannedPairs, validPairs)
+		it.Summary = fmt.Sprintf("缓存命中率不可核验：计划 %d 组链内对照，只有 %d 组能核对", plannedPairs, validPairs)
 		return it
 	}
 
@@ -277,15 +281,16 @@ func qualityCache(calls []Call, isMessages bool) Item {
 		it.Details["median_prefix_pct"] = qualityMedianFloat(prefixRates)
 		it.Details["median_input_share_pct"] = qualityMedianFloat(inputShares)
 	}
-	parts := []string{"上游报数未见异常"}
+	parts := []string{}
 	if validPairs > 0 {
-		parts = append(parts, fmt.Sprintf("四轮缓存链前缀接续率中位数 %.1f%%，本轮缓存占比中位数 %.1f%%", qualityMedianFloat(prefixRates), qualityMedianFloat(inputShares)))
+		parts = append(parts, fmt.Sprintf("缓存命中率 %.1f%%（上轮续接 %.1f%%）", qualityMedianFloat(inputShares), qualityMedianFloat(prefixRates)))
 		if lowContinuation > 0 {
-			parts = append(parts, fmt.Sprintf("%d 组前缀接续率低于 %d%%，本轮缓存占比保留原始报数", lowContinuation, minPct))
+			parts = append(parts, fmt.Sprintf("%d 轮续接低于 %d%%", lowContinuation, minPct))
 		}
 	}
+	parts = append(parts, "上游报数正常")
 	if !isMessages && cached > 0 {
-		parts = append(parts, fmt.Sprintf("命中缓存的请求中 %d/%d 个报数为 %d 的整数倍", cached-odd, cached, block))
+		parts = append(parts, fmt.Sprintf("%d/%d 为 %d 整数倍", cached-odd, cached, block))
 	}
 	it.Summary = strings.Join(parts, "；")
 	return it
