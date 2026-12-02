@@ -53,6 +53,16 @@ func elevenChecks(blocks []ReportBlock) []QualityCheck {
 		if len(c.Items) == 0 {
 			c.Status = Unknown
 		}
+		// 第 6 项「难递推正确率」是数值/基线项：覆盖够数不代表正确率通过，只有缺测或失败才升级状态。
+		if c.Number == 6 && c.Status == Pass {
+			c.Status = Info
+		}
+		// 第 2 项「混池」：全部响应未上报型号时无法核对型号，不标绿色「通过」，改标参考。
+		if c.Number == 2 && c.Status == Pass && len(c.Items) == 1 {
+			if rep, ok := c.Items[0].Details["reported_models"].(int); ok && rep == 0 {
+				c.Status = Info
+			}
+		}
 		out = append(out, c)
 	}
 	return out

@@ -428,6 +428,21 @@ function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol:
               ['模型本身', t('模型本身', 'Model')],
               ['输出与计量', t('输出与计量', 'Output & billing')],
             ]
+            const flatItems = (items: Item[]) => (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                {items.map((it) => (
+                  <div key={it.key + (it.rule_id ?? '')}>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: it.details ? 6 : 0 }}>
+                      <span>{statusIcon[it.status]}</span>
+                      <Typography.Text strong>{it.title}</Typography.Text>
+                      <Tag color={statusColor[it.status]}>{statusText[it.status]}</Tag>
+                      <Typography.Text type="secondary" style={{ flex: 1 }}>{it.summary}</Typography.Text>
+                    </div>
+                    {it.details && <div style={{ paddingLeft: 22 }}><Details item={it} /></div>}
+                  </div>
+                ))}
+              </Space>
+            )
             return (
               <>
                 <div style={{ marginBottom: 16 }}>
@@ -466,7 +481,7 @@ function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol:
                               <Tag color={statusColor[c.status]}>{statusText[c.status]}</Tag>
                             </div>
                           ),
-                          children: list(c.items),
+                          children: flatItems(c.items),
                         }]}
                       />
                     ))}
@@ -658,17 +673,28 @@ function Details({ item }: { item: Item }) {
   return <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{JSON.stringify(d, null, 2)}</pre>
 }
 
-function checkSummary(check: { status: Status; items: Item[] }): string {
+function checkSummary(check: { number?: number; status: Status; items: Item[] }): string {
   const rank: Record<Status, number> = { fail: 5, warn: 4, unknown: 3, pass: 2, info: 1, na: 0 }
   const items = check.items.filter((it) => it.summary)
   if (!items.length) return ''
+  // 第 6 项优先展示难递推正确率对比，仅在覆盖异常/缺测时附带覆盖项
+  if (check.number === 6) {
+    const ans = items.find((it) => it.key === 'reasoning_answers')
+    const cov = items.find((it) => it.key === 'reasoning_coverage' && (it.status === 'fail' || it.status === 'unknown'))
+    return [ans?.summary, cov?.summary].filter(Boolean).join('；') || items[0].summary
+  }
+  // 第 11 项账面始终同时展示输出报数与缓存两项，避免异常吞掉另一项
+  if (check.number === 11) {
+    return items.map((it) => it.summary).join('；')
+  }
   const severe = items.filter((it) => it.status === 'fail' || it.status === 'warn').sort((a, b) => rank[b.status] - rank[a.status])
   const picked = severe.length > 0
     ? severe
     : check.status === 'unknown'
       ? items.filter((it) => it.status === 'unknown')
       : items
-  const shown = (picked.length > 0 ? picked : items).slice(0, 2).map((it) => it.summary)
+  const limit = check.number === 10 ? 3 : 2
+  const shown = (picked.length > 0 ? picked : items).slice(0, limit).map((it) => it.summary)
   return shown.join('；')
 }
 

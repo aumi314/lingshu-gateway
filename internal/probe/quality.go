@@ -99,7 +99,7 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item, at
 		outputUsage.Details["comparison"] = usageRef
 		if outputUsage.Status != Warn && usageRef["comparable_usage_pairs"].(int) > 0 {
 			outputUsage.Status = Info
-			outputUsage.Summary = fmt.Sprintf("%d 道长输出同题面独立计量对照；差额见实测 / 参考样本", usageRef["comparable_usage_pairs"])
+			outputUsage.Summary = formatOutputUsageSummary(outputUsage.Details["samples"], usageRef["baseline"])
 		}
 	}
 	add(outputUsage)
@@ -112,22 +112,18 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item, at
 	}
 	var speed Item
 	r.Metrics, speed = qualityMetrics(calls, p.protocol)
+	var baseMetrics map[string]any
 	if timingRef != nil {
 		speed.Details["comparison"] = timingRef
-		if timingRef["long_prompt_pairs"].(int) > 0 {
-			speed.Summary += "；已附同题面参考速度"
-		}
+		baseMetrics, _ = timingRef["baseline"].(map[string]any)
 	}
+	speed.Summary = formatSpeedSummary(r.Metrics, baseMetrics, p.protocol)
 	add(speed)
 	ttftStatus := Info
 	if r.Metrics["ttft_samples"] == 0 || r.Metrics["long_ttft_samples"] == 0 {
 		ttftStatus = Unknown
 	}
-	ttftNote := "缺同条件官方基线"
-	if timingRef != nil {
-		ttftNote = "实测 / 参考对照见明细"
-	}
-	add(Item{Key: "first_token", Status: ttftStatus, Summary: fmt.Sprintf("短题首字样本 %v，长题首字样本 %v；"+ttftNote, r.Metrics["ttft_samples"], r.Metrics["long_ttft_samples"]), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"], "comparison": timingRef}})
+	add(Item{Key: "first_token", Status: ttftStatus, Summary: formatTTFTSummary(r.Metrics, baseMetrics), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"], "comparison": timingRef}})
 	r.QualityChecks = elevenChecks(r.Blocks)
 	return r
 }
@@ -380,4 +376,124 @@ func minmax(v []int) (int, int) {
 		hi = max(hi, x)
 	}
 	return lo, hi
+}
+
+func formatMS(v any) (string, bool) {
+	switch x := v.(type) {
+	case int:
+		return fmt.Sprintf("%.1fs", float64(x)/1000), true
+	case int64:
+		return fmt.Sprintf("%.1fs", float64(x)/1000), true
+	case float64:
+		return fmt.Sprintf("%.1fs", x/1000), true
+	default:
+		return "", false
+	}
+}
+
+func formatFloat1(v any) (string, bool) {
+	if x, ok := v.(float64); ok && x > 0 {
+		return fmt.Sprintf("%.1f", x), true
+	}
+	return "", false
+}
+
+func formatTTFTSummary(actual, base map[string]any) string {
+	part := func(label, key string) string {
+		cur, ok := formatMS(actual[key])
+		if !ok {
+			return label + "未测到"
+		}
+		if base != nil {
+			if ref, ok := formatMS(base[key]); ok {
+				return fmt.Sprintf("%s %s（参考 %s）", label, cur, ref)
+			}
+		}
+		return fmt.Sprintf("%s %s", label, cur)
+	}
+	s := part("短题", "first_token_ms") + " · " + part("长题", "long_first_token_ms")
+	if base == nil {
+		s += "（缺同条件基线）"
+	}
+	return s
+}
+
+func formatSpeedSummary(actual, base map[string]any, messages bool) string {
+	var parts []string
+	if cur, ok := formatFloat1(actual["chars_per_sec"]); ok {
+		if base != nil {
+			if ref, ok := formatFloat1(base["chars_per_sec"]); ok {
+				parts = append(parts, fmt.Sprintf("%s char/s（参考 %s）", cur, ref))
+			} else {
+				parts = append(parts, cur+" char/s")
+			}
+		} else {
+			parts = append(parts, cur+" char/s")
+		}
+	}
+	if !messages {
+		if cur, ok := formatFloat1(actual["public_tokens_per_sec"]); ok {
+			if base != nil {
+				if ref, ok := formatFloat1(base["public_tokens_per_sec"]); ok {
+					parts = append(parts, fmt.Sprintf("%s tok/s（参考 %s）", cur, ref))
+				} else {
+					parts = append(parts, cur+" tok/s")
+				}
+			} else {
+				parts = append(parts, cur+" tok/s")
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "未测到逐步输出速度"
+	}
+	s := strings.Join(parts, " · ")
+	if base == nil {
+		s += "（缺同条件基线）"
+	}
+	return s
+}
+
+func formatOutputUsageSummary(actualAny, baseAny any) string {
+	extractGaps := func(v any) (gaps []int64, ratios []float64, count int) {
+		rows, _ := v.([]map[string]any)
+		count = len(rows)
+		for _, r := range rows {
+			if g, ok := r["reported_minus_public_text"].(int64); ok {
+				gaps = append(gaps, g)
+			}
+			if c, ok := r["chars_per_reported_non_reasoning_token"].(float64); ok && c > 0 {
+				ratios = append(ratios, c)
+			} else if c, ok := r["chars_per_reported_output_token"].(float64); ok && c > 0 {
+				ratios = append(ratios, c)
+			}
+		}
+		return
+	}
+	aGaps, aRatios, n := extractGaps(actualAny)
+	bGaps, bRatios, _ := extractGaps(baseAny)
+	if len(aGaps) > 0 {
+		lo, hi := aGaps[0], aGaps[0]
+		for _, g := range aGaps {
+			lo, hi = min(lo, g), max(hi, g)
+		}
+		s := fmt.Sprintf("%d 道长输出：报数与公开分词差 %+d ~ %+d token", n, lo, hi)
+		if len(bGaps) > 0 {
+			blo, bhi := bGaps[0], bGaps[0]
+			for _, g := range bGaps {
+				blo, bhi = min(blo, g), max(bhi, g)
+			}
+			s += fmt.Sprintf("（参考 %+d ~ %+d）", blo, bhi)
+		}
+		return s
+	}
+	if len(aRatios) > 0 {
+		cur := qualityMedianFloat(aRatios)
+		s := fmt.Sprintf("%d 道长输出：约 %.2f 字符/token", n, cur)
+		if len(bRatios) > 0 {
+			s += fmt.Sprintf("（参考 %.2f）", qualityMedianFloat(bRatios))
+		}
+		return s
+	}
+	return fmt.Sprintf("%d 道长输出样本；缺可核对的输出用量", n)
 }
