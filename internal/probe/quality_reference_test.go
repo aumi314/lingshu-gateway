@@ -41,3 +41,28 @@ func TestOutputUsageMissingVersusZero(t *testing.T) {
 		t.Fatalf("explicit zero: %+v", got)
 	}
 }
+
+func TestElevenCheckStatusAndSummaries(t *testing.T) {
+	blocks := []ReportBlock{
+		{Key: capabilityBlock, Items: []Item{
+			{Key: "model_mix", Status: Pass, Summary: "型号未上报", Details: map[string]any{"reported_models": 0}},
+			{Key: "reasoning_answers", Status: Info, Summary: "难递推答对 15/20"},
+			{Key: "reasoning_coverage", Status: Pass, Summary: "覆盖 20/20"},
+		}},
+	}
+	checks := elevenChecks(blocks)
+	if checks[1].Status != Info {
+		t.Fatalf("unreported model_mix should be Info, got %s", checks[1].Status)
+	}
+	if checks[5].Status != Info {
+		t.Fatalf("reasoning check should not be green Pass from coverage alone, got %s", checks[5].Status)
+	}
+	ttft := formatTTFTSummary(map[string]any{"first_token_ms": 1800, "long_first_token_ms": 2400}, map[string]any{"first_token_ms": 3800, "long_first_token_ms": 4000})
+	if ttft != "短题 1.8s（参考 3.8s） · 长题 2.4s（参考 4.0s）" {
+		t.Fatalf("unexpected ttft summary: %s", ttft)
+	}
+	spd := formatSpeedSummary(map[string]any{"chars_per_sec": 86.4, "public_tokens_per_sec": 21.3}, map[string]any{"chars_per_sec": 98.1, "public_tokens_per_sec": 24.1}, false)
+	if spd != "86.4 char/s（参考 98.1） · 21.3 tok/s（参考 24.1）" {
+		t.Fatalf("unexpected speed summary: %s", spd)
+	}
+}

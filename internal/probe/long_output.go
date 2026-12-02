@@ -61,7 +61,10 @@ func qualityOutputUsage(calls []Call, messages bool) Item {
 		rows = append(rows, row)
 	}
 	status := Unknown
-	summary := fmt.Sprintf("%d 个长输出样本；独立正文字符与上游报数；缺同条件计量基线，差额仅观察", len(rows))
+	summary := formatOutputUsageSummary(rows, nil)
+	if len(rows) > 0 {
+		summary += "（缺同条件基线）"
+	}
 	if inconsistent > 0 {
 		status = Warn
 		summary = fmt.Sprintf("%d 个长输出的报数存在内部矛盾（有正文却报零输出，或推理量超过总输出）", inconsistent)

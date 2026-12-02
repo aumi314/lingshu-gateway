@@ -292,10 +292,9 @@ const path = require('node:path')
     await v33Dialog.getByText('模型本身', { exact: true }).waitFor()
     await v33Dialog.getByText('输出与计量', { exact: true }).waitFor()
     await v33Dialog.getByText('11. 账面 · 需关注', { exact: true }).waitFor()
-    // 第 11 项折叠标题应直接展示异常子项（缓存）的摘要，而不是第 1 个子项
-    await v33Dialog.getByText('缓存链里有 2 轮命中数不是 128 的整数倍', { exact: true }).waitFor()
+    // 第 11 项折叠标题应同时展示输出报数和异常子项（缓存），点开一次直接见明细（不再两层折叠）
+    await v33Dialog.getByText(/缓存链里有 2 轮命中数不是 128 的整数倍/).waitFor()
     await v33Dialog.getByText('11. 账面', { exact: true }).click()
-    await v33Dialog.getByText('缓存上报', { exact: true }).click()
     await v33Dialog.getByText('新会话对照：输入 20050 · 缓存读取 0', { exact: true }).waitFor()
     assert.equal(await v33Dialog.getByText(/"input_reported"/).count(), 0)
     await v33Dialog.locator('.ant-modal-footer').getByRole('button', { name: /关\s*闭/ }).click()

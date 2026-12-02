@@ -114,18 +114,17 @@ func qualityInjection(calls []Call, spec Spec, references ...*qualityReference) 
 	it.Details["extra_tokens"] = extra
 	threshold := qualityBillingThreshold("injection", "alert_extra_tokens")
 	it.Details["alert_extra_tokens"] = threshold
-	prefix := fmt.Sprintf("同模板基准输入中位数 %d token（%d 个有效样本，同模板参考 %d，来源 %s）", median, len(valid), base, baselineSource)
+	diffText := fmt.Sprintf("多 %d token", extra)
+	if extra < 0 {
+		diffText = fmt.Sprintf("少 %d token", -extra)
+	}
 	if extra > threshold {
 		it.Status = Warn
-		it.Summary = prefix + fmt.Sprintf("，比官方多 %d token，超过 %d token 运营告警线", extra, threshold)
+		it.Summary = fmt.Sprintf("实测 %d / 基线 %d token（%s，%d 个有效样本，超过 %d 告警线）", median, base, diffText, len(valid), threshold)
 		return it
 	}
 	it.Status = Pass
-	if extra >= 0 {
-		it.Summary = prefix + fmt.Sprintf("，比官方多 %d token，未超过 %d token 运营告警线", extra, threshold)
-	} else {
-		it.Summary = prefix + fmt.Sprintf("，比官方少 %d token，未超过 %d token 运营告警线", -extra, threshold)
-	}
+	it.Summary = fmt.Sprintf("实测 %d / 基线 %d token（%s，%d 个有效样本，未超 %d 告警线）", median, base, diffText, len(valid), threshold)
 	return it
 }
 
