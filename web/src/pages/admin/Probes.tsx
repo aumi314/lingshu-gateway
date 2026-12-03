@@ -296,46 +296,66 @@ function reportNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function qualityMetric(number: number, items: Item[], metrics: Metrics, t: (zh: string, en: string) => string): string {
+function qualityAnswerResult(items: Item[], t: (zh: string, en: string) => string): { status: Status; fact: string } {
+  const answers = items.find((item) => item.key === 'reasoning_answers')
+  const details = answers?.details
+  const saved = answers?.summary.match(/答对 (\d+)\/(\d+)/)
+  const valid = reportNumber(details?.valid) ?? (saved ? Number(saved[2]) : 0)
+  const correct = reportNumber(details?.correct) ?? (saved ? Number(saved[1]) : undefined)
+  const planned = reportNumber(details?.planned) ?? 5
+  if (valid === 0 || correct === undefined) return { status: 'unknown', fact: '' }
+  const complete = valid >= planned
+  const count = `${correct}/${valid}`
+  return {
+    status: valid - correct >= 2 ? 'fail' : complete ? 'pass' : 'unknown',
+    fact: complete ? count : t(`${count} · 计划 ${planned} 题`, `${count} · ${planned} planned`),
+  }
+}
+
+function qualityMetric(number: number, items: Item[], metrics: Metrics, t: (zh: string, en: string) => string): { status: Status; fact: string } {
+  type Values = { actual?: number; baseline?: number }
   const missing = t('未测到', 'Not measured')
-  const paired = (actual: number | undefined, baseline: number | undefined, format: (n: number) => string) =>
+  const paired = ({ actual, baseline }: Values, format: (n: number) => string) =>
     actual === undefined ? missing : baseline === undefined ? format(actual) : `${format(actual)} / ${format(baseline)}`
   if (number === 3) {
     const details = items.find((item) => item.key === 'injection')?.details
-    return paired(reportNumber(details?.median_input_tokens), reportNumber(details?.baseline_tokens), (n) => `${n} token`)
-  }
-  if (number === 6) {
-    const answers = items.find((item) => item.key === 'reasoning_answers')
-    const details = answers?.details
-    const count = reportNumber(details?.paired_count) ?? 0
-    const actualWrong = reportNumber(details?.channel_wrong_on_paired)
-    const baselineWrong = reportNumber(details?.official_wrong)
-    if (count > 0 && actualWrong !== undefined && baselineWrong !== undefined) {
-      return `${count - actualWrong}/${count} / ${count - baselineWrong}/${count}`
-    }
-    const saved = answers?.summary.match(/答对 (\d+)\/(\d+)/)
-    const valid = reportNumber(details?.valid) ?? (saved ? Number(saved[2]) : 0)
-    const correct = reportNumber(details?.correct) ?? (saved ? Number(saved[1]) : undefined)
-    return valid > 0 && correct !== undefined ? `${correct}/${valid}` : missing
+    const actual = reportNumber(details?.median_input_tokens)
+    const baseline = reportNumber(details?.baseline_tokens)
+    const tolerance = reportNumber(details?.alert_extra_tokens) ?? 1000
+    const status = actual === undefined || baseline === undefined ? 'unknown' : actual - baseline > tolerance ? 'fail' : 'pass'
+    const fact = actual === undefined ? '' : paired({ actual, baseline }, (n) => `${n} token`)
+    return { status, fact }
   }
   const comparison = items.find((item) => item.key === (number === 8 ? 'first_token' : 'speed'))?.details?.comparison as
     { actual?: Metrics; baseline?: Metrics } | undefined
-  const metric = (key: string, format: (n: number) => string) => {
+  const metric = (key: string): Values => {
     const actual = reportNumber(comparison?.actual?.[key])
     const baseline = reportNumber(comparison?.baseline?.[key])
-    return baseline !== undefined && actual !== undefined
-      ? paired(actual, baseline, format)
-      : paired(reportNumber(metrics[key]) ?? actual, undefined, format)
+    return baseline !== undefined && baseline > 0 && actual !== undefined
+      ? { actual, baseline }
+      : { actual: reportNumber(metrics[key]) ?? actual }
   }
   if (number === 8) {
+    const short = metric('first_token_ms')
+    const long = metric('long_first_token_ms')
+    const slow = [short, long].some(({ actual, baseline }) =>
+      actual !== undefined && baseline !== undefined && actual * 10 > baseline * 13)
+    const status = slow ? 'fail' : short.baseline !== undefined && long.baseline !== undefined ? 'pass' : 'unknown'
     const seconds = (n: number) => `${(n / 1000).toFixed(1)}s`
-    const short = metric('first_token_ms', seconds)
-    const long = metric('long_first_token_ms', seconds)
-    return short === missing && long === missing ? missing : `${t('短', 'Short')} ${short} · ${t('长', 'Long')} ${long}`
+    const fact = short.actual === undefined && long.actual === undefined
+      ? '' : `${t('短', 'Short')} ${paired(short, seconds)} · ${t('长', 'Long')} ${paired(long, seconds)}`
+    return { status, fact }
   }
-  const speed = metric('chars_per_sec', (n) => n.toFixed(1))
-  const tokenSpeed = metric('public_tokens_per_sec', (n) => n.toFixed(1))
-  return [speed === missing ? '' : `${speed} char/s`, tokenSpeed === missing ? '' : `${tokenSpeed} tok/s`].filter(Boolean).join(' · ') || missing
+  const speed = metric('chars_per_sec')
+  const tokenSpeed = metric('public_tokens_per_sec')
+  const status = speed.actual === undefined || speed.baseline === undefined ? 'unknown'
+    : speed.actual * 10 < speed.baseline * 7 ? 'fail' : 'pass'
+  const decimal = (n: number) => n.toFixed(1)
+  const fact = [
+    speed.actual === undefined ? '' : `${paired(speed, decimal)} char/s`,
+    tokenSpeed.actual === undefined ? '' : `${paired(tokenSpeed, decimal)} tok/s`,
+  ].filter(Boolean).join(' · ')
+  return { status, fact }
 }
 
 function FlatQualityResult({ run, report }: { run: Run; report: Report }) {
@@ -358,16 +378,16 @@ function FlatQualityResult({ run, report }: { run: Run; report: Report }) {
           const number = index + 1
           const check = checks.get(number)
           const items = check?.items ?? []
-          const numeric = [3, 6, 8, 9].includes(number)
-          const fact = numeric ? qualityMetric(number, items, report.metrics, t) : flatQualityFact(number, items, report, t)
-          const status = check?.status
+          const { fact, status } = number === 6 ? qualityAnswerResult(items, t)
+            : [3, 8, 9].includes(number) ? qualityMetric(number, items, report.metrics, t)
+            : { fact: flatQualityFact(number, items, report, t), status: check?.status }
           const abnormal = status === 'fail' || status === 'warn'
           const label = abnormal ? t('异常', 'Abnormal') : status === 'pass' ? t('正常', 'Normal') : t('没测成', 'Not verified')
           return (
             <li key={number} style={{ paddingBlock: 6 }}>
               <Space size={8} wrap>
                 <Typography.Text strong>{title}</Typography.Text>
-                {!numeric && <Tag color={abnormal ? 'red' : status === 'pass' ? 'green' : undefined}>{label}</Tag>}
+                <Tag color={abnormal ? 'red' : status === 'pass' ? 'green' : undefined}>{label}</Tag>
                 {fact && <Typography.Text type="secondary">{fact}</Typography.Text>}
               </Space>
             </li>

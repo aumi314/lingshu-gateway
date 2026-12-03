@@ -149,17 +149,17 @@ const path = require('node:path')
       verdict: '通过',
       protocol: 'chat',
       availability: { sent_questions: 38, first_usable: 38, final_usable: 38, sends: 38, cancelled: 0, unscheduled: 0 },
-      metrics: { ...v3Report.metrics, first_token_ms: 1800, long_first_token_ms: 2400, chars_per_sec: 86.4, public_tokens_per_sec: 21.3 },
+      metrics: { ...v3Report.metrics, first_token_ms: 1800, long_first_token_ms: 5200, chars_per_sec: 70, public_tokens_per_sec: 21.3 },
       quality_checks: flatChecks({
         1: { status: 'pass', items: [{ key: 'availability', status: 'pass', summary: '首次可用 38/38' }] },
         2: { status: 'pass', items: [{ key: 'model_mix', status: 'pass', summary: '混池一致' }] },
         3: { status: 'pass', items: [{ key: 'injection', status: 'pass', summary: '注入通过', details: { median_input_tokens: 1000 } }] },
         4: { status: 'pass', items: [{ key: 'needle_answer', status: 'pass', summary: '上下文通过' }] },
         5: { status: 'pass', items: [{ key: 'reasoning_usage', status: 'pass', summary: '推理模式通过' }] },
-        6: { status: 'info', items: [{ key: 'reasoning_answers', status: 'info', summary: '难递推答对 3/5', details: { paired_count: 5, channel_wrong_on_paired: 2, official_wrong: 1 } }] },
+        6: { status: 'info', items: [{ key: 'reasoning_answers', status: 'info', summary: '难递推答对 5/7', details: { valid: 7, correct: 5, planned: 8, paired_count: 5, channel_wrong_on_paired: 2, official_wrong: 1 } }] },
         7: { status: 'pass', items: [{ key: 'instruction', status: 'pass', summary: '指令遵循通过' }] },
-        8: { status: 'pass', items: [{ key: 'first_token', status: 'pass', summary: '首字通过', details: { comparison: { actual: { first_token_ms: 1800, long_first_token_ms: 2400 }, baseline: { first_token_ms: 3800, long_first_token_ms: 4000 } } } }] },
-        9: { status: 'pass', items: [{ key: 'speed', status: 'pass', summary: '速度通过', details: { comparison: { actual: { chars_per_sec: 86.4, public_tokens_per_sec: 21.3 }, baseline: { chars_per_sec: 98.1, public_tokens_per_sec: 24.1 } } } }] },
+        8: { status: 'info', items: [{ key: 'first_token', status: 'info', summary: '首字实测', details: { comparison: { actual: { first_token_ms: 1800, long_first_token_ms: 5200 }, baseline: { first_token_ms: 3800, long_first_token_ms: 4000 } } } }] },
+        9: { status: 'info', items: [{ key: 'speed', status: 'info', summary: '速度实测', details: { comparison: { actual: { chars_per_sec: 70, public_tokens_per_sec: 21.3 }, baseline: { chars_per_sec: 100, public_tokens_per_sec: 24.1 } } } }] },
         10: { status: 'pass', items: [{ key: 'protocol_format', status: 'pass', summary: '协议规范通过' }] },
         11: { status: 'pass', items: [
           { key: 'input_usage', status: 'unknown', summary: '输入报数未核验' },
@@ -184,13 +184,13 @@ const path = require('node:path')
       quality_checks: flatChecks({
         1: { status: 'fail', items: [{ key: 'availability', status: 'fail', summary: '首次可用 0/0' }] },
         2: { status: 'unknown', items: [{ key: 'model_mix', status: 'unknown', summary: '混池未测' }] },
-        3: { status: 'unknown', items: [{ key: 'injection', status: 'unknown', summary: '注入未测' }] },
+        3: { status: 'warn', items: [{ key: 'injection', status: 'warn', summary: '注入偏高', details: { median_input_tokens: 3001, baseline_tokens: 2000 } }] },
         4: { status: 'unknown', items: [{ key: 'needle_answer', status: 'unknown', summary: '上下文未测' }] },
         5: { status: 'unknown', items: [{ key: 'reasoning_mode', status: 'unknown', summary: '推理模式未测' }] },
-        6: { status: 'pass', items: [{ key: 'reasoning_answers', status: 'pass', summary: '难递推答对 5/5', details: { valid: 5, correct: 5 } }] },
+        6: { status: 'unknown', items: [{ key: 'reasoning_answers', status: 'unknown', summary: '难递推答对 4/5', details: { valid: 5, correct: 4, planned: 5 } }] },
         7: { status: 'unknown', items: [{ key: 'instruction', status: 'unknown', summary: '指令遵循未测' }] },
-        8: { status: 'unknown', items: [{ key: 'first_token', status: 'unknown', summary: '首字未测' }] },
-        9: { status: 'unknown', items: [{ key: 'speed', status: 'unknown', summary: '速度未测' }] },
+        8: { status: 'unknown', items: [{ key: 'first_token', status: 'unknown', summary: '只有短题实测', details: { comparison: { actual: { first_token_ms: 1500 }, baseline: { first_token_ms: 1000 } } } }] },
+        9: { status: 'info', items: [{ key: 'speed', status: 'info', summary: '速度实测', details: { comparison: { actual: { chars_per_sec: 69 }, baseline: { chars_per_sec: 100 } } } }] },
         10: { status: 'unknown', items: [{ key: 'tokens', status: 'unknown', summary: '分词未测' }] },
         11: { status: 'fail', items: [
           { key: 'input_usage', status: 'fail', summary: '输入报数矛盾 2 次' },
@@ -384,16 +384,18 @@ const path = require('node:path')
     await v33Checks.nth(1).getByText('混池', { exact: true }).waitFor()
     await v33Checks.nth(1).getByText('没测成', { exact: true }).waitFor()
     await v33Checks.nth(2).getByText('注入', { exact: true }).waitFor()
+    await v33Checks.nth(2).getByText('正常', { exact: true }).waitFor()
     await v33Checks.nth(2).getByText('1000 token / 2000 token', { exact: true }).waitFor()
     await v33Checks.nth(3).getByText('上下文', { exact: true }).waitFor()
     await v33Checks.nth(4).getByText('推理模式', { exact: true }).waitFor()
     await v33Checks.nth(5).getByText('智商', { exact: true }).waitFor()
-    await v33Checks.nth(5).getByText('未测到', { exact: true }).waitFor()
+    await v33Checks.nth(5).getByText('没测成', { exact: true }).waitFor()
     await v33Checks.nth(6).getByText('指令遵循', { exact: true }).waitFor()
     await v33Checks.nth(7).getByText('首字', { exact: true }).waitFor()
+    await v33Checks.nth(7).getByText('没测成', { exact: true }).waitFor()
     await v33Checks.nth(7).getByText('短 9.2s · 长 未测到', { exact: true }).waitFor()
     await v33Checks.nth(8).getByText('输出速度', { exact: true }).waitFor()
-    await v33Checks.nth(8).getByText('未测到', { exact: true }).waitFor()
+    await v33Checks.nth(8).getByText('没测成', { exact: true }).waitFor()
     await v33Checks.nth(9).getByText('协议规范', { exact: true }).waitFor()
     await v33Checks.nth(9).getByText('没测成', { exact: true }).waitFor()
     await v33Checks.nth(9).getByText('分词未测', { exact: true }).waitFor()
@@ -421,17 +423,19 @@ const path = require('node:path')
     assert.equal(await v34Checks.count(), 11)
     const v34Titles = ['可请求性', '混池', '注入', '上下文', '推理模式', '智商', '指令遵循', '首字', '输出速度', '协议规范', '账面']
     for (let i = 0; i < v34Titles.length; i++) await v34Checks.nth(i).getByText(v34Titles[i], { exact: true }).waitFor()
-    for (const index of [2, 5, 7, 8]) {
-      assert.equal(await v34Checks.nth(index).getByText(/^(正常|异常|没测成)$/).count(), 0)
-    }
     assert.equal(await v34Checks.nth(0).getByText('异常', { exact: true }).count(), 0)
     await v34Checks.nth(0).getByText('正常', { exact: true }).waitFor()
     await v34Checks.nth(0).getByText('首次可用 38/38（100.0%） · 重试后可用 38/38（100.0%）', { exact: true }).waitFor()
     await v34Checks.nth(2).getByText('1000 token', { exact: true }).waitFor()
+    await v34Checks.nth(2).getByText('没测成', { exact: true }).waitFor()
     assert.equal(await v34Checks.nth(2).getByText('/ 2000 token', { exact: true }).count(), 0)
-    await v34Checks.nth(5).getByText('3/5 / 4/5', { exact: true }).waitFor()
-    await v34Checks.nth(7).getByText('短 1.8s / 3.8s · 长 2.4s / 4.0s', { exact: true }).waitFor()
-    await v34Checks.nth(8).getByText('86.4 / 98.1 char/s · 21.3 / 24.1 tok/s', { exact: true }).waitFor()
+    await v34Checks.nth(5).getByText('异常', { exact: true }).waitFor()
+    await v34Checks.nth(5).getByText('5/7 · 计划 8 题', { exact: true }).waitFor()
+    assert.equal(await v34Checks.nth(5).getByText(/3\/5\s*\/\s*4\/5/).count(), 0)
+    await v34Checks.nth(7).getByText('正常', { exact: true }).waitFor()
+    await v34Checks.nth(7).getByText('短 1.8s / 3.8s · 长 5.2s / 4.0s', { exact: true }).waitFor()
+    await v34Checks.nth(8).getByText('正常', { exact: true }).waitFor()
+    await v34Checks.nth(8).getByText('70.0 / 100.0 char/s · 21.3 / 24.1 tok/s', { exact: true }).waitFor()
     await v34Checks.nth(10).getByText(/输入报数未核验.*3 道长题输出报数未见内部矛盾.*缓存命中率 97\.0%/).waitFor()
     assert.equal(await v34Dialog.getByText('未测到', { exact: true }).count(), 0)
     assert.equal(await v34Dialog.getByText(/^\d+\.\s/).count(), 0)
@@ -448,10 +452,14 @@ const path = require('node:path')
     const stoppedChecks = stoppedDialog.locator('ol[aria-label="检测项"] > li')
     assert.equal(await stoppedChecks.count(), 11)
     await stoppedChecks.nth(0).getByText('首次可用 0/0（无百分比） · 重试后可用 0/0（无百分比） · 余额不足，已中止', { exact: true }).waitFor()
-    await stoppedChecks.nth(2).getByText('未测到', { exact: true }).waitFor()
-    await stoppedChecks.nth(5).getByText('5/5', { exact: true }).waitFor()
-    await stoppedChecks.nth(7).getByText('未测到', { exact: true }).waitFor()
-    await stoppedChecks.nth(8).getByText('未测到', { exact: true }).waitFor()
+    for (const index of [2, 7, 8]) {
+      await stoppedChecks.nth(index).getByText('异常', { exact: true }).waitFor()
+    }
+    await stoppedChecks.nth(2).getByText('3001 token / 2000 token', { exact: true }).waitFor()
+    await stoppedChecks.nth(5).getByText('正常', { exact: true }).waitFor()
+    await stoppedChecks.nth(5).getByText('4/5', { exact: true }).waitFor()
+    await stoppedChecks.nth(7).getByText('短 1.5s / 1.0s · 长 未测到', { exact: true }).waitFor()
+    await stoppedChecks.nth(8).getByText('69.0 / 100.0 char/s', { exact: true }).waitFor()
     await stoppedChecks.nth(10).getByText(/输入报数矛盾 2 次/).waitFor()
     assert.equal(await stoppedDialog.locator('.ant-modal-footer').count(), 0)
     assert.equal(await stoppedDialog.getByText(/^\d+\.\s/).count(), 0)
