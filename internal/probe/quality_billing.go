@@ -128,6 +128,36 @@ func qualityInjection(calls []Call, spec Spec, references ...*qualityReference) 
 	return it
 }
 
+func qualityInputUsage(calls []Call, injection, needle Item) Item {
+	item := Item{Key: "input_usage", Status: Unknown, Summary: "输入报数未核验"}
+	bad := 0
+	for _, call := range calls {
+		rawInput := call.WireUsage.Fields["input_tokens"]
+		rawCached := call.WireUsage.Fields["input_tokens_details.cached_tokens"]
+		if (rawInput != nil && *rawInput < 0) ||
+			(rawInput != nil && rawCached != nil && (*rawCached < 0 || *rawCached > *rawInput)) ||
+			(call.InputReported && (call.InputTokens < 0 || call.CachedTokens < 0 || call.CachedTokens > call.InputTokens ||
+				call.InputTokens == 0 && call.Done && call.Prompt != "")) {
+			bad++
+		}
+	}
+	switch {
+	case bad > 0:
+		item.Status, item.Summary = Fail, fmt.Sprintf("输入报数矛盾 %d 次", bad)
+	case needle.Status == Fail:
+		item.Status, item.Summary = Fail, "长文"+needle.Summary
+	case injection.Status == Warn:
+		item.Status, item.Summary = Warn, fmt.Sprintf("短题输入比基线多 %d token，超过告警线", injection.Details["extra_tokens"])
+	case needle.Status == Pass && injection.Status == Pass:
+		item.Status, item.Summary = Pass, "短题和长文输入报数未见异常"
+	case needle.Status == Pass:
+		item.Summary = "长文输入报数达标，短题缺可用基线对照"
+	case injection.Status == Pass:
+		item.Summary = "短题输入报数未见异常，长文未核验"
+	}
+	return item
+}
+
 // qualityCache 看缓存报数能不能直接用：GPT 看 128 token 块对齐，所有协议都看同一会话四轮链的接续。
 // 链内一旦有疑点，只留原始输入 / 缓存数，不再把派生命中率当可靠结果。
 func qualityCache(calls []Call, isMessages bool) Item {
@@ -235,6 +265,9 @@ func qualityCache(calls []Call, isMessages bool) Item {
 		}
 	}
 	it.Details["valid_pairs"] = validPairs
+	if validPairs > 0 {
+		it.Details["reported_median_input_share_pct"] = qualityMedianFloat(inputShares)
+	}
 	for delta, n := range constantDeltas {
 		if delta > 0 && n >= 3 {
 			signals = append(signals, fmt.Sprintf("%d 轮缓存报数恒等于上一轮输入 + %d；存在固定报数疑点", n, delta))

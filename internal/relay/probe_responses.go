@@ -150,6 +150,10 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 	}
 
 	quality := req.DisguiseSet && req.FullDisguise
+	var stream *probeResponsesStream
+	if quality {
+		stream = newProbeResponsesStream()
+	}
 	var out strings.Builder
 	type item struct {
 		Type      string `json:"type"`
@@ -182,6 +186,9 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 		}
 		if json.Unmarshal(data, &ev) != nil {
 			return
+		}
+		if stream != nil {
+			stream.observe(ev.Type, data)
 		}
 		if ev.Type != "" {
 			if n := len(c.EventTypes); n == 0 || c.EventTypes[n-1] != ev.Type {
@@ -279,14 +286,23 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 			}
 		}
 	}
-	if c.Done && c.Text != "" && finalText.Len() > 0 && c.Text != finalText.String() {
-		c.ProtocolIssues = append(c.ProtocolIssues, "流式正文与最终正文不一致")
+	if quality && c.Done && c.Text != "" {
+		switch {
+		case finalText.Len() == 0:
+			c.ProtocolIssues = append(c.ProtocolIssues, "流式响应缺最终正文")
+		case c.Text != finalText.String():
+			c.ProtocolIssues = append(c.ProtocolIssues, "流式正文与最终正文不一致")
+		default:
+			c.FinalTextMatched = true
+		}
 	}
 	for i, it := range final {
 		switch it.Type {
 		case "function_call":
 			if delta, ok := argDeltas[i]; ok && c.Done && delta != it.Arguments {
-				c.ProtocolIssues = append(c.ProtocolIssues, "工具参数流式分片与最终参数不一致")
+				if quality {
+					c.ProtocolIssues = append(c.ProtocolIssues, "工具参数流式分片与最终参数不一致")
+				}
 			}
 			c.ToolCalls = append(c.ToolCalls, probe.ToolCall{Name: it.Name, Arguments: it.Arguments})
 		case "custom_tool_call":
@@ -304,6 +320,9 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 				}
 			}
 		}
+	}
+	if stream != nil {
+		c.ProtocolIssues = append(c.ProtocolIssues, stream.finish()...)
 	}
 	if tracker.Seen() {
 		u := tracker.Result()

@@ -93,12 +93,12 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item, at
 		injection.Details["known_text_delta_summary"] = delta.Summary
 	}
 	add(injection)
+	add(qualityInputUsage(calls, injection, usage))
 	timingRef, usageRef := compareQualityReference(ref, anchors, by["long_output"], attempts, p.protocol)
 	outputUsage := qualityOutputUsage(by["long_output"], p.protocol)
 	if usageRef != nil {
 		outputUsage.Details["comparison"] = usageRef
 		if outputUsage.Status != Warn && usageRef["comparable_usage_pairs"].(int) > 0 {
-			outputUsage.Status = Info
 			outputUsage.Summary = formatOutputUsageSummary(outputUsage.Details["samples"], usageRef["baseline"])
 		}
 	}
@@ -113,17 +113,20 @@ func (p *plan) reportQuality(calls []Call, base *Baseline, availability Item, at
 	var speed Item
 	r.Metrics, speed = qualityMetrics(calls, p.protocol)
 	var baseMetrics map[string]any
+	actualMetrics := r.Metrics
 	if timingRef != nil {
 		speed.Details["comparison"] = timingRef
 		baseMetrics, _ = timingRef["baseline"].(map[string]any)
+		matched, _ := timingRef["actual"].(map[string]any)
+		actualMetrics, baseMetrics = pairedQualityMetrics(r.Metrics, matched, baseMetrics)
 	}
-	speed.Summary = formatSpeedSummary(r.Metrics, baseMetrics, p.protocol)
+	speed.Summary = formatSpeedSummary(actualMetrics, baseMetrics, p.protocol)
 	add(speed)
 	ttftStatus := Info
 	if r.Metrics["ttft_samples"] == 0 || r.Metrics["long_ttft_samples"] == 0 {
 		ttftStatus = Unknown
 	}
-	add(Item{Key: "first_token", Status: ttftStatus, Summary: formatTTFTSummary(r.Metrics, baseMetrics), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"], "comparison": timingRef}})
+	add(Item{Key: "first_token", Status: ttftStatus, Summary: formatTTFTSummary(actualMetrics, baseMetrics), Details: map[string]any{"short_median_ms": r.Metrics["first_token_ms"], "short_min_ms": r.Metrics["short_ttft_min_ms"], "short_max_ms": r.Metrics["short_ttft_max_ms"], "long_median_ms": r.Metrics["long_first_token_ms"], "long_min_ms": r.Metrics["long_ttft_min_ms"], "long_max_ms": r.Metrics["long_ttft_max_ms"], "short_samples": speed.Details["short_samples"], "long_samples": speed.Details["long_outputs"], "comparison": timingRef}})
 	r.QualityChecks = elevenChecks(r.Blocks)
 	return r
 }
@@ -167,17 +170,38 @@ func unavailableQualityCall(calls []Call) string {
 		return "没有样本"
 	}
 	c := calls[0]
-	switch {
-	case attemptError(c, false) == "blocked":
-		return "请求被拦截（HTTP 403）"
-	case attemptError(c, false) == "refused":
+	if qualityCallIssue(c) == "" {
+		return ""
+	}
+	switch attemptError(c, clean(c.Text) == "" && len(c.ToolCalls) == 0) {
+	case "blocked":
+		return "请求被拦截"
+	case "refused":
 		return "请求被拒绝，原因不明"
-	case quotaError(c, strings.ToLower(qualityCallIssue(c))):
-		return "请求遇到额度错误"
-	case gatewayError(c):
-		return fmt.Sprintf("重试后网关仍超时（HTTP %d）", c.HTTPStatus)
+	case "quota":
+		return "余额不足"
+	case "rate_limit":
+		return "上游限流"
+	case "overloaded":
+		return "上游过载"
+	case "timeout":
+		return "请求超时"
+	case "connection_error":
+		return "连接失败"
+	case "stream_interrupted":
+		return "响应流中断"
+	case "incomplete":
+		return "响应未正常完成"
+	case "missing_content":
+		return "上游未返回作答内容"
 	default:
-		return qualityCallIssue(c)
+		if c.Error == "检测已取消" || c.AttemptError == "cancelled" {
+			return "检测已取消"
+		}
+		if c.HTTPStatus >= http.StatusBadRequest {
+			return fmt.Sprintf("上游返回 HTTP %d", c.HTTPStatus)
+		}
+		return "上游请求失败"
 	}
 }
 
@@ -198,30 +222,45 @@ func (p *plan) qualityNeedle(calls []Call) (Item, Item) {
 	answer := Item{Key: "needle_answer", Status: Unknown}
 	usage := Item{Key: "needle_usage", Status: Unknown}
 	if issue := unavailableQualityCall(calls); issue != "" {
-		answer.Summary, usage.Summary = "没测成："+issue, "没测成："+issue
-		return answer, usage
-	}
-	c := calls[0]
-	var missing []string
-	for index, code := range p.needleCodes {
-		if !strings.Contains(strings.ToUpper(c.Text), code) {
-			missing = append(missing, fmt.Sprintf("第 %d 个（约 %d%% 处）", index+1, int(needleAt[index]*100)))
+		answer.Summary = issue
+		if len(calls) == 0 || !calls[0].InputReported {
+			usage.Summary = "未取得长文输入用量"
+			return answer, usage
 		}
 	}
-	answer.Details = map[string]any{"codes": p.needleCodes, "answer": truncate(clean(c.Text), 200), "missing": missing, "limit": "单次样本无法区分截断、压缩与模型漏看"}
-	if len(missing) > 0 {
-		answer.Status, answer.Summary = Fail, "漏答编号："+strings.Join(missing, "、")
-	} else {
-		answer.Status, answer.Summary = Pass, "开头、中间、末尾的三个编号均已找回"
+	c := calls[0]
+	if answer.Summary == "" {
+		positions := []string{"开头", "中间", "末尾"}
+		var found, missing []string
+		text := strings.ToUpper(c.Text)
+		for index, code := range p.needleCodes {
+			if strings.Contains(text, code) {
+				found = append(found, positions[index])
+			} else {
+				missing = append(missing, positions[index])
+			}
+		}
+		answer.Details = map[string]any{"codes": p.needleCodes, "answer": truncate(clean(c.Text), 200), "missing": missing, "limit": "单次样本无法区分截断、压缩与模型漏看"}
+		if len(missing) == 0 {
+			answer.Status, answer.Summary = Pass, "开头、中间、末尾的三个编号均已找回"
+		} else {
+			answer.Status, answer.Summary = Fail, "漏掉 "+strings.Join(missing, "、")
+			if len(found) > 0 {
+				answer.Summary = "找回 " + strings.Join(found, "、") + " · " + answer.Summary
+			}
+		}
 	}
 	threshold := qualityRules["needle_usage"].Thresholds["min_input_tokens"]
 	if !c.InputReported {
 		usage.Summary = "上游未上报输入用量"
 	} else {
 		usage.Details = map[string]any{"input_tokens": c.InputTokens}
-		if c.InputTokens < threshold {
+		switch {
+		case answer.Status == Unknown:
+			usage.Summary = fmt.Sprintf("响应未完成，上报输入 %d token", c.InputTokens)
+		case c.InputTokens < threshold:
 			usage.Status, usage.Summary = Fail, fmt.Sprintf("输入报数 %d token，低于 %d token 下限", c.InputTokens, threshold)
-		} else {
+		default:
 			usage.Status, usage.Summary = Pass, fmt.Sprintf("输入报数 %d token，达到 %d token 下限", c.InputTokens, threshold)
 		}
 	}
@@ -255,36 +294,84 @@ func (p *plan) qualityTool(calls []Call) Item {
 }
 
 func (p *plan) qualityProtocol(calls []Call) Item {
-	completed := qualityCompleted(calls)
-	if len(completed) == 0 {
-		return Item{Key: "protocol_format", Status: Unknown, Summary: "没有可核对的完整响应"}
-	}
-	if p.protocol {
-		return p.judgeMessagesProtocol(completed)
-	}
-	missingID, missingUsage, incomplete := 0, 0, 0
+	item := Item{Key: "protocol_format", Status: Unknown}
+	completed, incomplete, missingFields, segmented, whole := 0, 0, 0, 0, 0
 	var issues []map[string]any
-	for _, call := range completed {
+	finalMatched, finalMismatch, finalMissing := 0, 0, 0
+	for _, call := range calls {
+		if call.FinalTextMatched {
+			finalMatched++
+		}
 		if len(call.ProtocolIssues) > 0 {
 			issues = append(issues, map[string]any{"item": call.Item, "session": call.Session, "issues": call.ProtocolIssues})
+			for _, issue := range call.ProtocolIssues {
+				switch issue {
+				case "流式正文与最终正文不一致":
+					finalMismatch++
+				case "流式响应缺最终正文":
+					finalMissing++
+				}
+			}
 		}
-		if call.ID == "" {
-			missingID++
-		}
-		if !call.UsageReported {
-			missingUsage++
-		}
-		if !call.Done || call.FinishReason == "" {
+		if !call.Done && (call.Events > 0 || call.BodyComplete) {
 			incomplete++
 		}
+		if !call.Done {
+			continue
+		}
+		completed++
+		if call.ID == "" || p.protocol && !strings.HasPrefix(call.ID, "msg_") ||
+			call.Model == "" || call.FinishReason == "" || !call.InputReported || !call.OutputReported {
+			missingFields++
+		}
+		if call.Item == "long_output" && qualityCallIssue(call) == "" && clean(call.Text) != "" {
+			if call.VisibleEvents > 1 {
+				segmented++
+			} else {
+				whole++
+			}
+		}
 	}
+	var facts []string
 	if len(issues) > 0 {
-		return Item{Key: "protocol_format", Status: Warn, Summary: fmt.Sprintf("%d 个响应存在流式内容一致性问题", len(issues)), Details: map[string]any{"issues": issues, "missing_id": missingID, "missing_usage": missingUsage, "incomplete": incomplete}}
+		facts = append(facts, fmt.Sprintf("%d 个响应存在流事件或字段异常", len(issues)))
 	}
-	if missingID+missingUsage+incomplete > 0 {
-		return Item{Key: "protocol_format", Status: Warn, Summary: fmt.Sprintf("%d 个响应缺编号，%d 个缺用量，%d 个缺正常结束标记（共 %d 个）", missingID, missingUsage, incomplete, len(completed))}
+	if finalMismatch > 0 {
+		facts = append(facts, fmt.Sprintf("%d 个响应的流式正文与最终正文不一致", finalMismatch))
+	} else if finalMatched > 0 {
+		facts = append(facts, fmt.Sprintf("%d 个响应的流式正文与最终正文一致", finalMatched))
 	}
-	return Item{Key: "protocol_format", Status: Pass, Summary: fmt.Sprintf("%d 个响应带编号、用量及正常结束标记", len(completed))}
+	if finalMissing > 0 {
+		facts = append(facts, fmt.Sprintf("%d 个响应缺最终正文", finalMissing))
+	}
+	if missingFields > 0 {
+		facts = append(facts, fmt.Sprintf("%d 个响应缺必需字段或编号格式异常", missingFields))
+	}
+	if incomplete > 0 {
+		facts = append(facts, fmt.Sprintf("%d 个响应无正常结束标记", incomplete))
+	}
+	switch {
+	case whole > 0:
+		facts = append(facts, fmt.Sprintf("%d 道长题正文未分段到达", whole))
+	case segmented > 0:
+		facts = append(facts, fmt.Sprintf("%d 道长题正文分段到达", segmented))
+	default:
+		facts = append(facts, "正文分段未核验")
+	}
+	switch {
+	case len(issues)+missingFields+incomplete+whole > 0:
+		item.Status = Warn
+	case completed > 0:
+		facts = append([]string{"流事件、结束标记和必需字段未见异常"}, facts...)
+		if segmented > 0 {
+			item.Status = Pass
+		}
+	default:
+		facts = append([]string{"无完整流式响应"}, facts...)
+	}
+	item.Summary = strings.Join(facts, " · ")
+	item.Details = map[string]any{"issues": issues, "completed": completed, "missing_fields": missingFields, "incomplete": incomplete, "segmented": segmented, "whole": whole}
+	return item
 }
 
 func qualityMetrics(calls []Call, messages bool) (map[string]any, Item) {
@@ -396,6 +483,18 @@ func formatFloat1(v any) (string, bool) {
 		return fmt.Sprintf("%.1f", x), true
 	}
 	return "", false
+}
+
+func pairedQualityMetrics(all, matched, baseline map[string]any) (map[string]any, map[string]any) {
+	actual, reference := map[string]any{}, map[string]any{}
+	for _, key := range []string{"first_token_ms", "long_first_token_ms", "chars_per_sec", "public_tokens_per_sec"} {
+		if matched[key] != nil && baseline[key] != nil {
+			actual[key], reference[key] = matched[key], baseline[key]
+		} else if all[key] != nil {
+			actual[key] = all[key]
+		}
+	}
+	return actual, reference
 }
 
 func formatTTFTSummary(actual, base map[string]any) string {

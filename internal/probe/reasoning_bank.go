@@ -149,7 +149,7 @@ func (p *plan) reasoningComparison(rows []map[string]any, valid, correct int) (s
 			bothWrong++
 		}
 	}
-	details := map[string]any{"problems": rows, "paired_count": paired, "official_wrong": officialWrong, "channel_wrong_on_paired": channelWrong, "both_wrong": bothWrong, "expanded": p.mathExpanded, "planned": len(p.math), "bank_size": len(p.mathRefs), "bank_version": p.mathBankVersion, "baseline_source": p.mathBankSource}
+	details := map[string]any{"problems": rows, "valid": valid, "correct": correct, "paired_count": paired, "official_wrong": officialWrong, "channel_wrong_on_paired": channelWrong, "both_wrong": bothWrong, "expanded": p.mathExpanded, "planned": len(p.math), "bank_size": len(p.mathRefs), "bank_version": p.mathBankVersion, "baseline_source": p.mathBankSource}
 	summary := fmt.Sprintf("难递推答对 %d/%d（计划 %d 题）", correct, valid, len(p.math))
 	if p.mathExpanded {
 		summary += "；已触发扩测"

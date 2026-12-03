@@ -101,6 +101,108 @@ const path = require('node:path')
         { item: 'tokens', prompt: '计费异常题', text: '', error: 'upstream reported 50000 input tokens', input_tokens: 50000, output_tokens: 0, reasoning_tokens: 0, first_token_ms: 0, total_ms: 300 },
       ],
     }
+    const flatAvailability = { sent_questions: 3, first_usable: 1, final_usable: 2, sends: 4, cancelled: 0, unscheduled: 0 }
+    const flatChecks = (byNumber) => ['可请求性', '混池', '注入', '上下文', '推理模式', '智商', '指令遵循', '首字', '输出速度', '协议规范', '账面']
+      .map((title, index) => {
+        const number = index + 1
+        const layer = number <= 7 ? '进模型前' : number <= 9 ? '模型本身' : '输出与计量'
+        return { number, layer, title, status: 'unknown', items: [] }
+      }).map((check) => ({
+        ...check,
+        ...(byNumber[check.number] ?? {}),
+        items: (byNumber[check.number]?.items ?? []).map((item) => ({
+          key: item.key, title: item.key, status: item.status ?? 'unknown', summary: item.summary, details: item.details,
+        })),
+      }))
+    const flatSavedReport = {
+      ...v3Report,
+      rule_version: 'quality-v3.3',
+      verdict: '通过',
+      stop_reason: 'quota',
+      protocol: 'responses',
+      availability: flatAvailability,
+      quality_checks: flatChecks({
+        1: { status: 'fail', items: [{ key: 'availability', status: 'fail', summary: '首次可用 1/3', details: { failure_counts: { quota: 2, rate_limit: 1 } } }] },
+        2: { status: 'na', items: [{ key: 'model_mix', status: 'na', summary: '模型mix未测' }] },
+        3: { status: 'pass', items: [{ key: 'injection', status: 'pass', summary: '注入通过', details: { median_input_tokens: 1000, baseline_tokens: 2000 } }] },
+        4: { status: 'na', items: [{ key: 'needle_answer', status: 'na', summary: '上下文未测' }] },
+        5: { status: 'na', items: [{ key: 'reasoning_mode', status: 'na', summary: '推理模式未测' }] },
+        6: { status: 'unknown', items: [{ key: 'reasoning_answers', status: 'unknown', summary: '难递推未测' }] },
+        7: { status: 'na', items: [{ key: 'instruction', status: 'na', summary: '指令遵循未测' }] },
+        8: { status: 'warn', items: [{ key: 'first_token', status: 'warn', summary: '首字异常', details: { comparison: { actual: { first_token_ms: 9200 } } } }] },
+        9: { status: 'unknown', items: [{ key: 'speed', status: 'unknown', summary: '速度未测' }] },
+        10: { status: 'unknown', items: [{ key: 'tokens', status: 'unknown', summary: '分词未测' }] },
+        11: { status: 'warn', items: [
+          { key: 'input_usage', status: 'unknown', summary: '输入报数未核验' },
+          { key: 'output_usage', status: 'warn', summary: '1 个长输出的报数存在内部矛盾', details: { summary_fact: '输出报数矛盾 1 次' } },
+          { key: 'cache', status: 'warn', summary: '缓存报数有疑点', details: { reported_median_input_share_pct: 50, rates_suppressed: true, cached_calls: 4, odd_block_calls: 2 } },
+        ] },
+      }),
+    }
+    const flatSavedRun = {
+      ...base, id: 19, status: 'done', created_at: '2026-11-07T08:43:00Z', finished_at: '2026-11-07T08:43:01.5Z',
+      score: null, verdict: flatSavedReport.verdict, cost: '19', report: flatSavedReport,
+    }
+    const flatCompletedReport = {
+      ...v3Report,
+      rule_version: 'quality-v3.4',
+      verdict: '通过',
+      protocol: 'chat',
+      availability: { sent_questions: 38, first_usable: 38, final_usable: 38, sends: 38, cancelled: 0, unscheduled: 0 },
+      metrics: { ...v3Report.metrics, first_token_ms: 1800, long_first_token_ms: 2400, chars_per_sec: 86.4, public_tokens_per_sec: 21.3 },
+      quality_checks: flatChecks({
+        1: { status: 'pass', items: [{ key: 'availability', status: 'pass', summary: '首次可用 38/38' }] },
+        2: { status: 'pass', items: [{ key: 'model_mix', status: 'pass', summary: '混池一致' }] },
+        3: { status: 'pass', items: [{ key: 'injection', status: 'pass', summary: '注入通过', details: { median_input_tokens: 1000 } }] },
+        4: { status: 'pass', items: [{ key: 'needle_answer', status: 'pass', summary: '上下文通过' }] },
+        5: { status: 'pass', items: [{ key: 'reasoning_usage', status: 'pass', summary: '推理模式通过' }] },
+        6: { status: 'info', items: [{ key: 'reasoning_answers', status: 'info', summary: '难递推答对 3/5', details: { paired_count: 5, channel_wrong_on_paired: 2, official_wrong: 1 } }] },
+        7: { status: 'pass', items: [{ key: 'instruction', status: 'pass', summary: '指令遵循通过' }] },
+        8: { status: 'pass', items: [{ key: 'first_token', status: 'pass', summary: '首字通过', details: { comparison: { actual: { first_token_ms: 1800, long_first_token_ms: 2400 }, baseline: { first_token_ms: 3800, long_first_token_ms: 4000 } } } }] },
+        9: { status: 'pass', items: [{ key: 'speed', status: 'pass', summary: '速度通过', details: { comparison: { actual: { chars_per_sec: 86.4, public_tokens_per_sec: 21.3 }, baseline: { chars_per_sec: 98.1, public_tokens_per_sec: 24.1 } } } }] },
+        10: { status: 'pass', items: [{ key: 'protocol_format', status: 'pass', summary: '协议规范通过' }] },
+        11: { status: 'pass', items: [
+          { key: 'input_usage', status: 'unknown', summary: '输入报数未核验' },
+          { key: 'output_usage', status: 'pass', summary: '3 道长题输出报数未见内部矛盾', details: { summary_fact: '3 道长题输出报数未见内部矛盾' } },
+          { key: 'cache', status: 'pass', summary: '缓存报数通过', details: { reported_median_input_share_pct: 97 } },
+        ] },
+      }),
+    }
+    const flatCompletedRun = {
+      ...base, id: 20, status: 'done', created_at: '2026-11-07T08:40:00Z', finished_at: '2026-11-07T08:40:07.5Z',
+      score: null, verdict: flatCompletedReport.verdict, cost: '20', report: flatCompletedReport,
+    }
+    const flatStoppedReport = {
+      ...v3Report,
+      rule_version: 'quality-v3.4',
+      verdict: '通过',
+      stop_reason: 'quota',
+      stop_message: '渠道余额不足，已用已完成样本出结论',
+      protocol: 'responses',
+      metrics: {},
+      availability: { sent_questions: 0, first_usable: 0, final_usable: 0, sends: 0, cancelled: 2, unscheduled: 18 },
+      quality_checks: flatChecks({
+        1: { status: 'fail', items: [{ key: 'availability', status: 'fail', summary: '首次可用 0/0' }] },
+        2: { status: 'unknown', items: [{ key: 'model_mix', status: 'unknown', summary: '混池未测' }] },
+        3: { status: 'unknown', items: [{ key: 'injection', status: 'unknown', summary: '注入未测' }] },
+        4: { status: 'unknown', items: [{ key: 'needle_answer', status: 'unknown', summary: '上下文未测' }] },
+        5: { status: 'unknown', items: [{ key: 'reasoning_mode', status: 'unknown', summary: '推理模式未测' }] },
+        6: { status: 'pass', items: [{ key: 'reasoning_answers', status: 'pass', summary: '难递推答对 5/5', details: { valid: 5, correct: 5 } }] },
+        7: { status: 'unknown', items: [{ key: 'instruction', status: 'unknown', summary: '指令遵循未测' }] },
+        8: { status: 'unknown', items: [{ key: 'first_token', status: 'unknown', summary: '首字未测' }] },
+        9: { status: 'unknown', items: [{ key: 'speed', status: 'unknown', summary: '速度未测' }] },
+        10: { status: 'unknown', items: [{ key: 'tokens', status: 'unknown', summary: '分词未测' }] },
+        11: { status: 'fail', items: [
+          { key: 'input_usage', status: 'fail', summary: '输入报数矛盾 2 次' },
+          { key: 'output_usage', status: 'unknown', summary: '输出报数未核验（0/3 道长题上报）' },
+          { key: 'cache', status: 'unknown', summary: '缓存命中率不可核验' },
+        ] },
+      }),
+    }
+    const flatStoppedRun = {
+      ...base, id: 21, status: 'failed', created_at: '2026-11-07T09:00:00Z', finished_at: '2026-11-07T09:00:02Z',
+      score: null, verdict: flatStoppedReport.verdict, cost: '21', report: flatStoppedReport,
+    }
     const reports = {
       7: { ...base, status: 'running', progress: [30, 60] },
       9: { ...base, id: 9, status: 'running', progress: [30, 60] },
@@ -113,25 +215,9 @@ const path = require('node:path')
       16: { ...base, id: 16, status: 'failed', verdict: failedReport.verdict, report: failedReport },
       17: { ...base, id: 17, status: 'done', verdict: availabilityReport.verdict, report: availabilityReport, cost: '17' },
       18: { ...base, id: 18, status: 'done', verdict: zeroSentReport.verdict, report: zeroSentReport, cost: '18' },
-      19: {
-        ...base, id: 19, status: 'done', score: null, verdict: '通过', cost: '19',
-        report: {
-          ...v3Report,
-          rule_version: 'quality-v3.3',
-          verdict: '通过',
-          quality_checks: [
-            { number: 1, layer: '进模型前', title: '可请求性', status: 'pass', items: [{ key: 'availability', title: '可请求性', status: 'pass', summary: '首次可用 38/38' }] },
-            { number: 6, layer: '模型本身', title: '难递推正确率', status: 'info', items: [{ key: 'reasoning_answers', title: '难递推正确率', status: 'info', summary: '难递推答对 5/5（计划 5 题）；未扩测' }] },
-            {
-              number: 11, layer: '输出与计量', title: '账面', status: 'warn',
-              items: [
-                { key: 'output_usage', title: '输出计量', status: 'unknown', summary: '3 个长输出样本；缺同条件计量基线', details: { samples: [{ prompt: 'Write a 400-word story', body_chars: 2100, output_tokens: 480, reasoning_tokens: 0, output_reported: true, reasoning_reported: true, reported_minus_public_text: 5 }] } },
-                { key: 'cache', title: '缓存上报', status: 'warn', summary: '缓存链里有 2 轮命中数不是 128 的整数倍', details: { chain_rows: [{ turn: 1, input: 20000, cached: 0, input_reported: true, cache_reported: true }], fresh_session_control: { input: 20050, cached: 0, input_reported: true, cache_reported: true } } },
-              ],
-            },
-          ],
-        },
-      },
+      19: { ...flatSavedRun },
+      20: { ...flatCompletedRun },
+      21: { ...flatStoppedRun },
     }
     let posted = null
     let polls = 0
@@ -157,7 +243,7 @@ const path = require('node:path')
       }
       return json([])
     }
-    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, timezoneId: 'UTC' })
     await page.route('**/api/**', routeFixtures)
     await page.goto('http://127.0.0.1:25191/console/admin/probes')
     await page.getByText('检测记录', { exact: true }).waitFor()
@@ -282,25 +368,97 @@ const path = require('node:path')
     await zeroSentDialog.locator('.ant-modal-footer').getByRole('button', { name: /关\s*闭/ }).click()
     await zeroSentDialog.waitFor({ state: 'hidden' })
 
-    // v3.3 11 项报告：三层展示、顶部区分异常项、多子项优先摘要、新会话对照可读文本（无裸 JSON）
+    // v3.3 保存报告：平铺 11 项，沿用保存的判定和数值；无底部按钮，右上角Close可用
     fixtureRuns = [reports[19]]
     await page.reload()
     await page.getByText('检测记录', { exact: true }).waitFor()
     await page.locator('tbody tr.ant-table-row').filter({ hasText: '$19.0000' }).first().click()
     const v33Dialog = page.getByRole('dialog')
-    await v33Dialog.getByText('进模型前', { exact: true }).waitFor()
-    await v33Dialog.getByText('模型本身', { exact: true }).waitFor()
-    await v33Dialog.getByText('输出与计量', { exact: true }).waitFor()
-    await v33Dialog.getByText('11. 账面 · 需关注', { exact: true }).waitFor()
-    // 第 11 项折叠标题应同时展示输出报数和异常子项（缓存），点开一次直接见明细（不再两层折叠）
-    await v33Dialog.getByText(/缓存链里有 2 轮命中数不是 128 的整数倍/).waitFor()
-    await v33Dialog.getByText('11. 账面', { exact: true }).click()
-    await v33Dialog.getByText('新会话对照：输入 20050 · 缓存读取 0', { exact: true }).waitFor()
+    await v33Dialog.getByText('检测结果 · relay-fixture · gpt-6.1-sol', { exact: true }).waitFor()
+    await v33Dialog.getByText('2026-11-07 08:43 · 耗时 1.5s · 花费约 $19.0000', { exact: true }).waitFor()
+    const v33Checks = v33Dialog.locator('ol[aria-label="检测项"] > li')
+    assert.equal(await v33Checks.count(), 11)
+    await v33Checks.nth(0).getByText('可请求性', { exact: true }).waitFor()
+    await v33Checks.nth(0).getByText('异常', { exact: true }).waitFor()
+    await v33Checks.nth(0).getByText(/首次可用 1\/3（33.3%） · 重试后可用 2\/3（66.7%） · 余额不足 2、限流 1 · 余额不足，已中止/).waitFor()
+    await v33Checks.nth(1).getByText('混池', { exact: true }).waitFor()
+    await v33Checks.nth(1).getByText('没测成', { exact: true }).waitFor()
+    await v33Checks.nth(2).getByText('注入', { exact: true }).waitFor()
+    await v33Checks.nth(2).getByText('1000 token / 2000 token', { exact: true }).waitFor()
+    await v33Checks.nth(3).getByText('上下文', { exact: true }).waitFor()
+    await v33Checks.nth(4).getByText('推理模式', { exact: true }).waitFor()
+    await v33Checks.nth(5).getByText('智商', { exact: true }).waitFor()
+    await v33Checks.nth(5).getByText('未测到', { exact: true }).waitFor()
+    await v33Checks.nth(6).getByText('指令遵循', { exact: true }).waitFor()
+    await v33Checks.nth(7).getByText('首字', { exact: true }).waitFor()
+    await v33Checks.nth(7).getByText('短 9.2s · 长 未测到', { exact: true }).waitFor()
+    await v33Checks.nth(8).getByText('输出速度', { exact: true }).waitFor()
+    await v33Checks.nth(8).getByText('未测到', { exact: true }).waitFor()
+    await v33Checks.nth(9).getByText('协议规范', { exact: true }).waitFor()
+    await v33Checks.nth(9).getByText('没测成', { exact: true }).waitFor()
+    await v33Checks.nth(9).getByText('分词未测', { exact: true }).waitFor()
+    await v33Checks.nth(10).getByText('账面', { exact: true }).waitFor()
+    await v33Checks.nth(10).getByText(/输出报数矛盾 1 次/).waitFor()
+    await v33Checks.nth(10).getByText(/缓存命中率 50.0%（上游自报，报数有疑点） · 2\/4 为 128 整数倍/).waitFor()
+    assert.equal(await v33Dialog.getByText('进模型前', { exact: true }).count(), 0)
+    assert.equal(await v33Dialog.getByText('模型本身', { exact: true }).count(), 0)
+    assert.equal(await v33Dialog.getByText('输出与计量', { exact: true }).count(), 0)
+    assert.equal(await v33Dialog.getByText('11. 账面 · 需关注', { exact: true }).count(), 0)
     assert.equal(await v33Dialog.getByText(/"input_reported"/).count(), 0)
-    await v33Dialog.locator('.ant-modal-footer').getByRole('button', { name: /关\s*闭/ }).click()
+    assert.equal(await v33Dialog.getByText(/^\d+\.\s/).count(), 0)
+    assert.equal(await v33Dialog.locator('.ant-modal-footer').count(), 0)
+    await v33Dialog.getByRole('button', { name: /^(关闭|Close)$/ }).click()
     await v33Dialog.waitFor({ state: 'hidden' })
 
-    console.log('PASS: v3 quality blocks/rules/samples, v3.3 11-point layered report, availability summary, v3 fingerprint, aborted result, legacy quick/full/quality, failure evidence, model picker accepts any configured address')
+    // v3.4 完成报告：11 项按序平铺，实测/基线配对、缺基线与缺实测分开显示
+    fixtureRuns = [reports[20]]
+    await page.reload()
+    await page.getByText('检测记录', { exact: true }).waitFor()
+    await page.locator('tbody tr.ant-table-row').filter({ hasText: '$20.0000' }).first().click()
+    const v34Dialog = page.getByRole('dialog')
+    await v34Dialog.getByText('2026-11-07 08:40 · 耗时 7.5s · 花费约 $20.0000', { exact: true }).waitFor()
+    const v34Checks = v34Dialog.locator('ol[aria-label="检测项"] > li')
+    assert.equal(await v34Checks.count(), 11)
+    const v34Titles = ['可请求性', '混池', '注入', '上下文', '推理模式', '智商', '指令遵循', '首字', '输出速度', '协议规范', '账面']
+    for (let i = 0; i < v34Titles.length; i++) await v34Checks.nth(i).getByText(v34Titles[i], { exact: true }).waitFor()
+    for (const index of [2, 5, 7, 8]) {
+      assert.equal(await v34Checks.nth(index).getByText(/^(正常|异常|没测成)$/).count(), 0)
+    }
+    assert.equal(await v34Checks.nth(0).getByText('异常', { exact: true }).count(), 0)
+    await v34Checks.nth(0).getByText('正常', { exact: true }).waitFor()
+    await v34Checks.nth(0).getByText('首次可用 38/38（100.0%） · 重试后可用 38/38（100.0%）', { exact: true }).waitFor()
+    await v34Checks.nth(2).getByText('1000 token', { exact: true }).waitFor()
+    assert.equal(await v34Checks.nth(2).getByText('/ 2000 token', { exact: true }).count(), 0)
+    await v34Checks.nth(5).getByText('3/5 / 4/5', { exact: true }).waitFor()
+    await v34Checks.nth(7).getByText('短 1.8s / 3.8s · 长 2.4s / 4.0s', { exact: true }).waitFor()
+    await v34Checks.nth(8).getByText('86.4 / 98.1 char/s · 21.3 / 24.1 tok/s', { exact: true }).waitFor()
+    await v34Checks.nth(10).getByText(/输入报数未核验.*3 道长题输出报数未见内部矛盾.*缓存命中率 97\.0%/).waitFor()
+    assert.equal(await v34Dialog.getByText('未测到', { exact: true }).count(), 0)
+    assert.equal(await v34Dialog.getByText(/^\d+\.\s/).count(), 0)
+    await v34Dialog.getByRole('button', { name: /^(关闭|Close)$/ }).click()
+    await v34Dialog.waitFor({ state: 'hidden' })
+
+    // v3.4 中止报告：已测项和中止原因保留，未测项不编造数值
+    fixtureRuns = [reports[21]]
+    await page.reload()
+    await page.getByText('检测记录', { exact: true }).waitFor()
+    await page.locator('tbody tr.ant-table-row').filter({ hasText: '$21.0000' }).first().click()
+    const stoppedDialog = page.getByRole('dialog')
+    await stoppedDialog.getByText('2026-11-07 09:00 · 耗时 2.0s · 花费约 $21.0000', { exact: true }).waitFor()
+    const stoppedChecks = stoppedDialog.locator('ol[aria-label="检测项"] > li')
+    assert.equal(await stoppedChecks.count(), 11)
+    await stoppedChecks.nth(0).getByText('首次可用 0/0（无百分比） · 重试后可用 0/0（无百分比） · 余额不足，已中止', { exact: true }).waitFor()
+    await stoppedChecks.nth(2).getByText('未测到', { exact: true }).waitFor()
+    await stoppedChecks.nth(5).getByText('5/5', { exact: true }).waitFor()
+    await stoppedChecks.nth(7).getByText('未测到', { exact: true }).waitFor()
+    await stoppedChecks.nth(8).getByText('未测到', { exact: true }).waitFor()
+    await stoppedChecks.nth(10).getByText(/输入报数矛盾 2 次/).waitFor()
+    assert.equal(await stoppedDialog.locator('.ant-modal-footer').count(), 0)
+    assert.equal(await stoppedDialog.getByText(/^\d+\.\s/).count(), 0)
+    await stoppedDialog.getByRole('button', { name: /^(关闭|Close)$/ }).click()
+    await stoppedDialog.waitFor({ state: 'hidden' })
+
+    console.log('PASS: v3 quality blocks/rules/samples, v3.3 saved flat report, v3.4 completed/stopped flat reports, availability summary, v3 fingerprint, aborted result, legacy quick/full/quality, failure evidence, model picker accepts any configured address')
   } finally {
     await browser.close()
     server.kill()

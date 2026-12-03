@@ -2,7 +2,7 @@ package probe
 
 const (
 	reportFormatVersion = 3
-	qualityRuleVersion  = "quality-v3.3"
+	qualityRuleVersion  = "quality-v3.4"
 	capabilityBlock     = "capability"
 	billingBlock        = "billing"
 	experienceBlock     = "experience"
@@ -35,7 +35,7 @@ var qualityRules = map[string]ReportRule{
 		Thresholds: map[string]int64{"min_questions": minAvailabilityQuestions, "min_usable_pct": minAvailabilityPercent},
 		Evidence:   "按题统计首次和最终可用率、实发次数和失败分类；主体完成至少 10 题后可用率低于 80% 判异常", Source: "docs/decisions.md · 可请求性", State: decidable, Required: true},
 	"model_mix": {Block: capabilityBlock, Title: "混池", AppliesTo: "GPT / Responses 与 Claude / Messages",
-		Evidence: "核对响应型号，按同模板短基准输入及响应型号分组展示", Source: "docs/decisions.md · 混池", State: decidable},
+		Evidence: "核对响应型号及同题短基准输入，至少两组可分辨特征判异常", Source: "docs/decisions.md · 混池", State: decidable},
 	"tokens": {Block: capabilityBlock, Title: "分词指纹", AppliesTo: "有分词对照的 GPT / Responses 与 Claude / Messages",
 		Thresholds: map[string]int64{"tolerance_tokens": 1, "coverage_numerator": 2, "coverage_denominator": 3, "match_numerator": 5, "match_denominator": 6, "mismatch_cutoff_pct": 50, "fixed_offset_min_samples": 2},
 		Evidence:   "比较探针与同轮基准请求的输入差值，固定偏差单列", Source: "internal/probe/data/baselines/ · token_deltas", State: decidable, Required: true},
@@ -60,10 +60,12 @@ var qualityRules = map[string]ReportRule{
 		Evidence:   "核验缓存块和链内输入/缓存关系，异常时保留原始报数", Source: "docs/research/model-probe.md · 三家 GPT 渠道实测；docs/decisions.md · 缓存上报", State: observation},
 	"injection": {Block: billingBlock, Title: "基准输入差额", AppliesTo: "已有标定的同一完整客户端模板",
 		Thresholds: map[string]int64{"alert_extra_tokens": 1000}, Evidence: "短基准请求上报输入与同模板对照的差值", Source: "docs/decisions.md · 渠道质量", State: decidable},
+	"input_usage": {Block: billingBlock, Title: "输入报数", AppliesTo: "GPT / Responses 与 Claude / Messages",
+		Evidence: "核对短题基准、长上下文输入下限及明确矛盾的输入报数", Source: "docs/decisions.md · 模型检测", State: observation},
 	"tool": {Block: experienceBlock, Title: "工具调用", AppliesTo: "GPT / Responses 与 Claude / Messages",
 		Evidence: "核对随机工具名、参数格式和规范化城市名", Source: "本次检测工具参数定义", State: decidable},
 	"protocol_format": {Block: experienceBlock, Title: "协议字段", AppliesTo: "GPT / Responses 与 Claude / Messages",
-		Evidence: "核对响应 ID、流结束状态及用量；Messages 另核对事件和用量字段", Source: "本次检测协议响应", State: decidable},
+		Evidence: "核对必需字段、已知流事件顺序、正文分段及 Responses 流式与最终内容", Source: "本次检测协议响应", State: decidable},
 	"invisible": {Block: experienceBlock, Title: "不可见字符", AppliesTo: "GPT / Responses 与 Claude / Messages",
 		Evidence: "统计可见正文中出现的零宽字符", Source: "本次检测调用记录", State: observation},
 	"search": {Block: experienceBlock, Title: "搜索痕迹", AppliesTo: "GPT / Responses 与 Claude / Messages",

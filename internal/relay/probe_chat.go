@@ -40,7 +40,7 @@ func (h *Handler) ProbeChat(ctx context.Context, ch *store.Channel, upstreamMode
 // reasoning 字样），有的中转什么都不回、流没有结束标记。两种都先换成最低的 low（最接近 none）重试；别的推理强度报错（或 low 也不行）去掉推理强度再试。
 func effortFallback(ctx context.Context, req probe.Request, once func(probe.Request) probe.Call) probe.Call {
 	c := once(req)
-	if req.Effort == "" || ctx.Err() != nil {
+	if req.Effort == "" || ctx.Err() != nil || (req.Item == "needle" && req.DisguiseSet && req.FullDisguise) {
 		return c
 	}
 	if by := noneRejected(c); req.Effort == "none" && by != "" {

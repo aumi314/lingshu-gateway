@@ -150,6 +150,10 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	}
 
 	quality := req.DisguiseSet && req.FullDisguise
+	var stream *probeMessagesStream
+	if quality {
+		stream = newProbeMessagesStream()
+	}
 	qualityReasoning := (req.Item == "reasoning" || req.Item == "reasoning_off") && quality
 	type thinkingDetails struct {
 		ThinkingTokens *int64 `json:"thinking_tokens"`
@@ -208,6 +212,9 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 		}
 		if json.Unmarshal(data, &ev) != nil || ev.Type == "" {
 			return
+		}
+		if stream != nil {
+			stream.observe(ev.Type, data, ev.Message.ID != "")
 		}
 		if n := len(c.EventTypes); n == 0 || c.EventTypes[n-1] != ev.Type {
 			c.EventTypes = append(c.EventTypes, ev.Type)
@@ -326,6 +333,9 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 		case "tool_use":
 			c.ToolCalls = append(c.ToolCalls, probe.ToolCall{Name: b.name, Arguments: b.input.String()})
 		}
+	}
+	if stream != nil {
+		c.ProtocolIssues = append(c.ProtocolIssues, stream.finish()...)
 	}
 	if tracker.Seen() {
 		u := tracker.Result()

@@ -107,7 +107,7 @@ func TestQualityReportTimeoutAndRuleSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.StopReason != "timeout" || report.StopMessage == "" || report.Verdict != "无法判定" || report.Score != nil ||
-		report.FormatVersion != 3 || report.RuleVersion != "quality-v3.3" || report.BaselineID == "" || report.Counts != (RunCounts{Planned: 38, Skipped: 38}) {
+		report.FormatVersion != 3 || report.RuleVersion != "quality-v3.4" || report.BaselineID == "" || report.Counts != (RunCounts{Planned: 38, Skipped: 38}) {
 		t.Fatalf("timeout report: stop=%s verdict=%s counts=%+v", report.StopReason, report.Verdict, report.Counts)
 	}
 	rules := map[string]ReportRule{}
@@ -210,6 +210,51 @@ func TestElevenChecksAndNeedleSingleAttempt(t *testing.T) {
 	for i, c := range r.QualityChecks {
 		if c.Number != i+1 || len(c.Items) == 0 {
 			t.Fatalf("check %d: %+v", i, c)
+		}
+	}
+}
+
+func TestQualityProtocolMeasuredEvidence(t *testing.T) {
+	valid := Call{Item: "long_output", ID: "resp_1", Model: "gpt-test", FinishReason: "completed", Done: true,
+		InputReported: true, OutputReported: true, Text: "test body", VisibleEvents: 2}
+	if item := (&plan{}).qualityProtocol([]Call{valid}); item.Status != Pass {
+		t.Fatalf("valid stream: %+v", item)
+	}
+	whole := valid
+	whole.VisibleEvents = 1
+	if item := (&plan{}).qualityProtocol([]Call{whole}); item.Status != Warn || !strings.Contains(item.Summary, "未分段") {
+		t.Fatalf("whole response: %+v", item)
+	}
+	broken := Call{Item: "long_output", Events: 2, Error: "响应流中断", ProtocolIssues: []string{"正文增量先于正文块开始"}}
+	if item := (&plan{}).qualityProtocol([]Call{broken}); item.Status != Warn || !strings.Contains(item.Summary, "存在流事件或字段异常") || !strings.Contains(item.Summary, "无正常结束标记") {
+		t.Fatalf("malformed stream: %+v", item)
+	}
+}
+
+func TestQualityNeedleUsesProtocolSizing(t *testing.T) {
+	suite, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, messages := range []bool{false, true} {
+		p := &plan{suite: suite, rng: rand.New(rand.NewPCG(27, 1)), protocol: messages}
+		p.buildQuality()
+		count := 0
+		for _, request := range p.reqs {
+			if request.Item != "needle" {
+				continue
+			}
+			count++
+			expected := suite.Needle.Tokens / 12
+			if messages {
+				expected = suite.Needle.Tokens / 24
+			}
+			if got := strings.Count(request.Prompt, "."); got != expected+5 {
+				t.Errorf("messages=%t: prompt sentences=%d, expected %d", messages, got, expected+5)
+			}
+		}
+		if count != 1 {
+			t.Errorf("messages=%t: %d needle requests", messages, count)
 		}
 	}
 }

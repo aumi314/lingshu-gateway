@@ -45,14 +45,14 @@ func TestOutputUsageMissingVersusZero(t *testing.T) {
 func TestElevenCheckStatusAndSummaries(t *testing.T) {
 	blocks := []ReportBlock{
 		{Key: capabilityBlock, Items: []Item{
-			{Key: "model_mix", Status: Pass, Summary: "型号未上报", Details: map[string]any{"reported_models": 0}},
+			{Key: "model_mix", Status: Unknown, Summary: "没有已上报型号可核对"},
 			{Key: "reasoning_answers", Status: Info, Summary: "难递推答对 15/20"},
 			{Key: "reasoning_coverage", Status: Pass, Summary: "覆盖 20/20"},
 		}},
 	}
 	checks := elevenChecks(blocks)
-	if checks[1].Status != Info {
-		t.Fatalf("unreported model_mix should be Info, got %s", checks[1].Status)
+	if checks[1].Status != Unknown {
+		t.Fatalf("unreported model_mix should be Unknown, got %s", checks[1].Status)
 	}
 	if checks[5].Status != Info {
 		t.Fatalf("reasoning check should not be green Pass from coverage alone, got %s", checks[5].Status)
@@ -64,5 +64,25 @@ func TestElevenCheckStatusAndSummaries(t *testing.T) {
 	spd := formatSpeedSummary(map[string]any{"chars_per_sec": 86.4, "public_tokens_per_sec": 21.3}, map[string]any{"chars_per_sec": 98.1, "public_tokens_per_sec": 24.1}, false)
 	if spd != "86.4 char/s（参考 98.1） · 21.3 tok/s（参考 24.1）" {
 		t.Fatalf("unexpected speed summary: %s", spd)
+	}
+}
+
+func TestQualityTimingPairsRequireBothMeasurements(t *testing.T) {
+	ref := &qualityReference{}
+	for _, prompt := range []string{"first", "second"} {
+		ref.Samples = append(ref.Samples, qualityReferenceSample{CollectedOn: "2026-11-24", ResultSHA: "hash",
+			Call: Call{Item: "long_output", Prompt: prompt, Done: true, Text: "test"}})
+	}
+	ref.Samples[0].Call.VisibleFirstMS = 5000
+	ref.Samples[1].Call.VisibleFirstMS = 2000
+	actual := []Call{
+		{Item: "long_output", Prompt: "first", Done: true, Text: "test"},
+		{Item: "long_output", Prompt: "second", Done: true, Text: "test", VisibleFirstMS: 1000},
+	}
+	comparison, _ := compareQualityReference(ref, nil, actual, nil, false)
+	got := comparison["actual"].(map[string]any)
+	baseline := comparison["baseline"].(map[string]any)
+	if got["long_first_token_ms"] != 1000 || baseline["long_first_token_ms"] != 2000 || baseline["long_ttft_samples"] != 1 {
+		t.Fatalf("unpaired reference contributed to timing: %v / %v", got, baseline)
 	}
 }

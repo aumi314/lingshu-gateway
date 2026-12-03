@@ -130,8 +130,22 @@ func TestQualityModelMatchAndMix(t *testing.T) {
 		t.Fatalf("unexpected Luna group: %+v", group)
 	}
 	item = p.qualityModelMix([]Call{{Item: "anchor", Done: true, Text: "1"}}, nil)
-	if item.Status != Pass || !strings.Contains(item.Summary, "型号未上报") || item.Details["unreported"] != 1 {
+	if item.Status != Unknown || !strings.Contains(item.Summary, "没有已上报型号") || item.Details["unreported"] != 1 {
 		t.Fatalf("unreported model: %+v", item)
+	}
+	p.spec.ModelAliases = []string{"sol-mapped"}
+	anchors = []Call{short(model, 4, 9800), short("sol-mapped", 5, 9801), short("openai/"+model+"-2026-11-28", 6, 9801), short("", 7, 9800)}
+	anchors[2].Prompt, anchors[2].InputTokens = "different question", 16000
+	if got := p.qualityModelMix(anchors, anchors); got.Status != Pass || got.Details["feature_groups"] != 1 {
+		t.Fatalf("one group with aliases and one-token jitter: %+v", got)
+	}
+	anchors[2].Prompt = ""
+	if got := p.qualityModelMix(anchors, anchors); got.Status != Fail || got.Details["mismatch_count"] != 0 || got.Details["feature_groups"] != 2 {
+		t.Fatalf("matching model names with two features: %+v", got)
+	}
+	anchors[2].Prompt, anchors[3].InputTokens = "different question", 18000
+	if got := p.qualityModelMix(anchors, anchors); got.Status != Fail || got.Details["feature_groups"] != 2 {
+		t.Fatalf("two measured features with one model name unreported: %+v", got)
 	}
 }
 
