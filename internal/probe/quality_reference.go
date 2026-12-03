@@ -108,10 +108,40 @@ func compareQualityReference(ref *qualityReference, anchors, long []Call, attemp
 			}
 		}
 	}
-	a := append(append([]Call{}, actualShort...), actualLong...)
-	b := append(append([]Call{}, short...), matchedLong...)
-	am, _ := qualityMetrics(a, messages)
-	bm, _ := qualityMetrics(b, messages)
+	am, _ := qualityMetrics(actualShort, messages)
+	bm, _ := qualityMetrics(short, messages)
+	longFirst, baselineLongFirst := []int{}, []int{}
+	speeds, baselineSpeeds, tokenSpeeds, baselineTokenSpeeds := []float64{}, []float64{}, []float64{}, []float64{}
+	for i, actual := range actualLong {
+		a, _ := qualityMetrics([]Call{actual}, messages)
+		b, _ := qualityMetrics([]Call{matchedLong[i]}, messages)
+		if a["long_first_token_ms"] != nil && b["long_first_token_ms"] != nil {
+			longFirst = append(longFirst, a["long_first_token_ms"].(int))
+			baselineLongFirst = append(baselineLongFirst, b["long_first_token_ms"].(int))
+		}
+		if a["chars_per_sec"] != nil && b["chars_per_sec"] != nil {
+			speeds = append(speeds, a["chars_per_sec"].(float64))
+			baselineSpeeds = append(baselineSpeeds, b["chars_per_sec"].(float64))
+		}
+		if a["public_tokens_per_sec"] != nil && b["public_tokens_per_sec"] != nil {
+			tokenSpeeds = append(tokenSpeeds, a["public_tokens_per_sec"].(float64))
+			baselineTokenSpeeds = append(baselineTokenSpeeds, b["public_tokens_per_sec"].(float64))
+		}
+	}
+	am["long_ttft_samples"], bm["long_ttft_samples"] = len(longFirst), len(longFirst)
+	am["output_cps_samples"], bm["output_cps_samples"] = len(speeds), len(speeds)
+	am["public_tps_samples"], bm["public_tps_samples"] = len(tokenSpeeds), len(tokenSpeeds)
+	if len(longFirst) > 0 {
+		am["long_first_token_ms"], bm["long_first_token_ms"] = median(longFirst), median(baselineLongFirst)
+		am["long_ttft_min_ms"], am["long_ttft_max_ms"] = minmax(longFirst)
+		bm["long_ttft_min_ms"], bm["long_ttft_max_ms"] = minmax(baselineLongFirst)
+	}
+	if len(speeds) > 0 {
+		am["chars_per_sec"], bm["chars_per_sec"] = qualityMedianFloat(speeds), qualityMedianFloat(baselineSpeeds)
+	}
+	if len(tokenSpeeds) > 0 {
+		am["public_tokens_per_sec"], bm["public_tokens_per_sec"] = qualityMedianFloat(tokenSpeeds), qualityMedianFloat(baselineTokenSpeeds)
+	}
 	timing := map[string]any{"reference": ref.provenance(), "actual": am, "baseline": bm, "retry_attempts": retryRows, "long_prompt_pairs": len(matchedLong), "note": "仅默认档位、首次完成；短题同题型，长题同题面；延迟受网络、排队、缓存和并发影响"}
 	comparableUsage := 0
 	for i, c := range actualLong {

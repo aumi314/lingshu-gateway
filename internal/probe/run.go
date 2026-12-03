@@ -82,6 +82,7 @@ type Call struct {
 	AttemptCount      int            `json:"attempt_count,omitempty"`
 	FirstEventMS      int            `json:"first_event_ms,omitempty"`
 	ProtocolIssues    []string       `json:"protocol_issues,omitempty"`
+	FinalTextMatched  bool           `json:"final_text_matched,omitempty"`
 	FirstTokenMS      int            `json:"first_token_ms"`
 	TotalMS           int            `json:"total_ms"`
 	VisibleFirstMS    int            `json:"visible_first_ms,omitempty"`
@@ -791,7 +792,11 @@ func (p *plan) buildQuality() {
 	p.buildInstructions()
 	p.buildLongOutputs()
 	p.add(Request{Item: "reasoning_off", Session: Sessions + 102, Prompt: strings.TrimSpace(p.suffix), Effort: "none", MaxTokens: 1024})
-	needle := p.needle(s.Needle.Effort, 12)
+	tokensPerSentence := 12
+	if p.protocol {
+		tokensPerSentence = 24
+	}
+	needle := p.needle(s.Needle.Effort, tokensPerSentence)
 	needle.Session = Sessions + 100
 	p.add(needle)
 	if strings.HasPrefix(p.spec.Baseline, "claude") {

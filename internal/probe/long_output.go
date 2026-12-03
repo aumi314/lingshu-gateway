@@ -26,7 +26,7 @@ func (p *plan) buildLongOutputs() {
 // GPT uses public o200k_base as an independently calculated text estimate, not a provider billing oracle. Claude only exposes character counts.
 func qualityOutputUsage(calls []Call, messages bool) Item {
 	rows := []map[string]any{}
-	inconsistent := 0
+	reported, inconsistent := 0, 0
 	var codec tokenizer.Codec
 	if !messages {
 		codec, _ = tokenizer.Get(tokenizer.O200kBase)
@@ -54,22 +54,32 @@ func qualityOutputUsage(calls []Call, messages bool) Item {
 				row["chars_per_reported_output_token"] = float64(n) / float64(c.OutputTokens)
 			}
 		}
-		if c.OutputReported && (c.OutputTokens == 0 && n > 0 || c.ReasoningReported && c.ReasoningTokens > c.OutputTokens) {
+		if c.OutputReported {
+			reported++
+		}
+		if c.OutputReported && (c.OutputTokens < 0 || c.OutputTokens == 0 && n > 0 ||
+			c.ReasoningReported && (c.ReasoningTokens < 0 || c.ReasoningTokens > c.OutputTokens)) {
 			row["inconsistent_reported_usage"] = true
 			inconsistent++
 		}
 		rows = append(rows, row)
 	}
 	status := Unknown
+	fact := fmt.Sprintf("输出报数未核验（%d/%d 道长题上报）", reported, len(calls))
 	summary := formatOutputUsageSummary(rows, nil)
 	if len(rows) > 0 {
 		summary += "（缺同条件基线）"
 	}
-	if inconsistent > 0 {
+	switch {
+	case inconsistent > 0:
 		status = Warn
 		summary = fmt.Sprintf("%d 个长输出的报数存在内部矛盾（有正文却报零输出，或推理量超过总输出）", inconsistent)
+		fact = fmt.Sprintf("输出报数矛盾 %d 次", inconsistent)
+	case reported > 0 && reported == len(calls):
+		status = Pass
+		fact = fmt.Sprintf("%d 道长题输出报数未见内部矛盾", reported)
 	}
-	return Item{Key: "output_usage", Status: status, Summary: summary, Details: map[string]any{"samples": rows}}
+	return Item{Key: "output_usage", Status: status, Summary: summary, Details: map[string]any{"samples": rows, "summary_fact": fact}}
 }
 
 func publicTextSpeed(c Call, elapsed int) (float64, bool) {

@@ -20,6 +20,7 @@ type Rule = {
   version: string
 }
 type Block = { key: 'capability' | 'billing' | 'experience'; title: string; verdict?: string; items: Item[] }
+type QualityCheck = { number: number; status: Status; items: Item[] }
 type Availability = {
   sent_questions: number
   first_usable: number
@@ -70,7 +71,7 @@ type Report = {
   availability?: Availability
   items: Item[] | null
   observations: Item[] | null
-  quality_checks?: { number: number; layer: string; title: string; status: Status; items: Item[] }[]
+  quality_checks?: QualityCheck[]
   blocks?: Block[]
   rules?: Rule[]
   metrics: Metrics
@@ -200,7 +201,7 @@ export default function Probes() {
               })} />
           </Form.Item>
           <Space>
-            <Tooltip title={t('约 24–38 个计划请求（触发扩测时最多增加 30 个），按 11 项分层检查链路、模型与计量', 'About 24–38 planned requests (up to +30 on expansion), covering 11 layered checks')}>
+            <Tooltip title={t('约 24–38 个计划请求（触发扩测时最多增加 30 个），覆盖 11 项检测', 'About 24–38 planned requests (up to +30 on expansion), covering 11 checks')}>
               <Button type="primary" loading={startingMode === 'quality'} disabled={!!startingMode} onClick={() => void start('quality')}>{t('渠道质量测试', 'Channel quality')}</Button>
             </Tooltip>
             <Tooltip title={t('约 390–693 个短请求，按答案分布计算型号匹配度', 'About 390–693 short requests to score model similarity from answer distributions')}>
@@ -216,7 +217,8 @@ export default function Probes() {
         width={1180}
         title={selected ? t(`检测结果 · ${selected.channel_name} · ${selected.model}`, `Result · ${selected.channel_name} · ${selected.model}`) : ''}
         onCancel={() => setSelected(null)}
-        footer={<Button onClick={() => setSelected(null)}>{t('关闭', 'Close')}</Button>}
+        footer={selected?.status !== 'running' && selected?.report && isFlatQuality(selected.report)
+          ? null : <Button onClick={() => setSelected(null)}>{t('关闭', 'Close')}</Button>}
         destroyOnHidden
       >
         {selected && <Result run={selected} protocol={protocolModels.includes(selected.baseline) && !baselines.includes(selected.baseline)} statusIcon={statusIcon} statusText={statusText} />}
@@ -263,6 +265,10 @@ function isV3(report: Report | undefined): boolean {
   return report?.format_version === 3 && report.probe_mode === 'quality'
 }
 
+function isFlatQuality(report: Report): boolean {
+  return isV3(report) && (report.rule_version === 'quality-v3.3' || report.rule_version === 'quality-v3.4')
+}
+
 function isLegacyReport(run: Run): boolean {
   if (run.preset === 'quick' || run.preset === 'full') return true
   return run.preset === 'quality' && !isV3(run.report)
@@ -284,6 +290,143 @@ function AvailabilityLine({ availability }: { availability: Availability }) {
   return <div className="muted" style={{ marginBottom: 12 }}>
     {t('首次可用', 'First attempt usable')} {usableFraction(availability.first_usable, availability.sent_questions, t)} · {t('最终可用', 'Usable after retries')} {usableFraction(availability.final_usable, availability.sent_questions, t)} · {t('发送', 'Sends')} {availability.sends} · {t('取消', 'Cancelled')} {availability.cancelled} · {t('未调度', 'Unscheduled')} {availability.unscheduled}
   </div>
+}
+
+function reportNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function qualityMetric(number: number, items: Item[], metrics: Metrics, t: (zh: string, en: string) => string): string {
+  const missing = t('未测到', 'Not measured')
+  const paired = (actual: number | undefined, baseline: number | undefined, format: (n: number) => string) =>
+    actual === undefined ? missing : baseline === undefined ? format(actual) : `${format(actual)} / ${format(baseline)}`
+  if (number === 3) {
+    const details = items.find((item) => item.key === 'injection')?.details
+    return paired(reportNumber(details?.median_input_tokens), reportNumber(details?.baseline_tokens), (n) => `${n} token`)
+  }
+  if (number === 6) {
+    const answers = items.find((item) => item.key === 'reasoning_answers')
+    const details = answers?.details
+    const count = reportNumber(details?.paired_count) ?? 0
+    const actualWrong = reportNumber(details?.channel_wrong_on_paired)
+    const baselineWrong = reportNumber(details?.official_wrong)
+    if (count > 0 && actualWrong !== undefined && baselineWrong !== undefined) {
+      return `${count - actualWrong}/${count} / ${count - baselineWrong}/${count}`
+    }
+    const saved = answers?.summary.match(/答对 (\d+)\/(\d+)/)
+    const valid = reportNumber(details?.valid) ?? (saved ? Number(saved[2]) : 0)
+    const correct = reportNumber(details?.correct) ?? (saved ? Number(saved[1]) : undefined)
+    return valid > 0 && correct !== undefined ? `${correct}/${valid}` : missing
+  }
+  const comparison = items.find((item) => item.key === (number === 8 ? 'first_token' : 'speed'))?.details?.comparison as
+    { actual?: Metrics; baseline?: Metrics } | undefined
+  const metric = (key: string, format: (n: number) => string) => {
+    const actual = reportNumber(comparison?.actual?.[key])
+    const baseline = reportNumber(comparison?.baseline?.[key])
+    return baseline !== undefined && actual !== undefined
+      ? paired(actual, baseline, format)
+      : paired(reportNumber(metrics[key]) ?? actual, undefined, format)
+  }
+  if (number === 8) {
+    const seconds = (n: number) => `${(n / 1000).toFixed(1)}s`
+    const short = metric('first_token_ms', seconds)
+    const long = metric('long_first_token_ms', seconds)
+    return short === missing && long === missing ? missing : `${t('短', 'Short')} ${short} · ${t('长', 'Long')} ${long}`
+  }
+  const speed = metric('chars_per_sec', (n) => n.toFixed(1))
+  const tokenSpeed = metric('public_tokens_per_sec', (n) => n.toFixed(1))
+  return [speed === missing ? '' : `${speed} char/s`, tokenSpeed === missing ? '' : `${tokenSpeed} tok/s`].filter(Boolean).join(' · ') || missing
+}
+
+function FlatQualityResult({ run, report }: { run: Run; report: Report }) {
+  const { t, money } = useApp()
+  const titles = [
+    t('可请求性', 'Availability'), t('混池', 'Pool consistency'), t('注入', 'Injection'),
+    t('上下文', 'Context'), t('推理模式', 'Reasoning mode'), t('智商', 'Answer accuracy'),
+    t('指令遵循', 'Instruction following'), t('首字', 'First token'), t('输出速度', 'Output speed'),
+    t('协议规范', 'Protocol'), t('账面', 'Reported usage'),
+  ]
+  const created = dayjs(run.created_at)
+  const elapsed = run.finished_at ? dayjs(run.finished_at).diff(created) : NaN
+  const duration = Number.isFinite(elapsed) && elapsed >= 0 ? `${(elapsed / 1000).toFixed(1)}s` : '—'
+  const checks = new Map(report.quality_checks?.map((check) => [check.number, check]))
+  return (
+    <>
+      <div className="muted">{created.format('YYYY-MM-DD HH:mm')} · {t('耗时', 'Duration')} {duration} · {t('花费约', 'Estimated cost')} {money(run.cost, 4)}</div>
+      <ol aria-label={t('检测项', 'Checks')} style={{ marginBlock: '12px 0', paddingInlineStart: 24 }}>
+        {titles.map((title, index) => {
+          const number = index + 1
+          const check = checks.get(number)
+          const items = check?.items ?? []
+          const numeric = [3, 6, 8, 9].includes(number)
+          const fact = numeric ? qualityMetric(number, items, report.metrics, t) : flatQualityFact(number, items, report, t)
+          const status = check?.status
+          const abnormal = status === 'fail' || status === 'warn'
+          const label = abnormal ? t('异常', 'Abnormal') : status === 'pass' ? t('正常', 'Normal') : t('没测成', 'Not verified')
+          return (
+            <li key={number} style={{ paddingBlock: 6 }}>
+              <Space size={8} wrap>
+                <Typography.Text strong>{title}</Typography.Text>
+                {!numeric && <Tag color={abnormal ? 'red' : status === 'pass' ? 'green' : undefined}>{label}</Tag>}
+                {fact && <Typography.Text type="secondary">{fact}</Typography.Text>}
+              </Space>
+            </li>
+          )
+        })}
+      </ol>
+    </>
+  )
+}
+
+function flatQualityFact(number: number, items: Item[], report: Report, t: (zh: string, en: string) => string): string {
+  const find = (key: string) => items.find((item) => item.key === key)
+  if (number === 1) {
+    const item = find('availability')
+    const stats = report.availability
+    const failures = item?.details?.failure_counts as Record<string, number> | undefined
+    const labels = {
+      quota: t('余额不足', 'Quota exhausted'), rate_limit: t('限流', 'Rate limited'), overloaded: t('过载', 'Overloaded'),
+      blocked: t('拦截', 'Blocked'), refused: t('请求被拒', 'Rejected'), missing_content: t('空内容', 'Empty response'),
+      timeout: t('超时', 'Timeout'), stream_interrupted: t('流中断', 'Interrupted stream'),
+      read_error: t('读取响应失败', 'Response read error'),
+      incomplete: t('未正常完成', 'Incomplete'), connection_error: t('连接失败', 'Connection error'),
+    }
+    const stopReasons: Record<string, string> = {
+      low_availability: t('主体可用率低于 80%，已中止', 'Stopped below 80% body availability'),
+      preflight_failed: t('核验请求均失败，已中止', 'All preflight requests failed'),
+      quota: t('余额不足，已中止', 'Stopped when quota ran out'),
+      billing_anomaly: t('上游异常计费，已中止', 'Stopped after a billing anomaly'),
+      cancelled: t('检测已取消', 'Check cancelled'), timeout: t('检测超时', 'Check timed out'),
+    }
+    const rates = stats
+      ? `${t('首次可用', 'First attempt usable')} ${usableFraction(stats.first_usable, stats.sent_questions, t)} · ${t('重试后可用', 'Usable after retries')} ${usableFraction(stats.final_usable, stats.sent_questions, t)}`
+      : item?.summary
+    const failureText = Object.keys(failures ?? {}).sort().map((kind) =>
+      `${labels[kind as keyof typeof labels] ?? t('请求错误', 'Request error')} ${failures?.[kind]}`).join('、')
+    return [rates, failureText, report.stop_reason && stopReasons[report.stop_reason]].filter(Boolean).join(' · ')
+  }
+  if (number === 11) {
+    const output = find('output_usage')
+    const cache = find('cache')
+    const cacheDetails = cache?.details
+    const hitRate = reportNumber(cacheDetails?.reported_median_input_share_pct ?? cacheDetails?.median_input_share_pct)
+    const cacheNote = cacheDetails?.rates_suppressed ? t('（上游自报，报数有疑点）', ' (upstream-reported, questionable)')
+      : cache?.status === 'unknown' ? t('（仅已核验轮次）', ' (verified turns only)') : ''
+    const cacheFact = hitRate === undefined
+      ? cache?.summary ?? t('缓存命中率未核验', 'Cache hit rate unverified')
+      : `${t('缓存命中率', 'Cache hit rate')} ${hitRate.toFixed(1)}%${cacheNote}`
+    const hits = reportNumber(cacheDetails?.cached_calls)
+    const odd = reportNumber(cacheDetails?.odd_block_calls)
+    const alignment = report.protocol !== 'messages' && cacheDetails?.is_messages !== true
+      ? hits && odd !== undefined ? `${hits - odd}/${hits} ${t('为 128 整数倍', 'are multiples of 128')}` : t('128 整数倍未核验', '128-token alignment unverified')
+      : ''
+    return [find('input_usage')?.summary ?? t('输入报数未核验', 'Input counts unverified'),
+      typeof output?.details?.summary_fact === 'string' ? output.details.summary_fact : output?.summary ?? t('输出报数未核验', 'Output counts unverified'),
+      cacheFact, alignment].filter(Boolean).join(' · ')
+  }
+  const protocolKeys = ['protocol_format', 'tool', 'tokens']
+  return items.filter((item) => number !== 10 || protocolKeys.includes(item.key))
+    .map((item) => item.status === 'unknown' ? item.summary.split(/[\[{]/, 1)[0].trim() : item.summary).filter(Boolean).join(' · ')
 }
 
 function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol: boolean; statusIcon: Record<Status, ReactNode>; statusText: Record<Status, string> }) {
@@ -316,6 +459,7 @@ function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol:
   if (!r) {
     return <Alert type="error" showIcon title={t('检测失败', 'Check failed')} description={run.verdict} />
   }
+  if (isFlatQuality(r)) return <FlatQualityResult run={run} report={r} />
   const v3 = isV3(r)
   if (run.status === 'failed' && !v3) {
     const counts = r.counts
@@ -420,76 +564,7 @@ function Result({ run, protocol, statusIcon, statusText }: { run: Run; protocol:
           {v3 && r.counts && <div className="muted" style={{ marginBottom: 12 }}>{t(`计划 ${r.counts.planned} · 已发 ${r.counts.sent} · 完成 ${r.counts.completed} · 失败 ${r.counts.failed} · 跳过 ${r.counts.skipped}`, `Planned ${r.counts.planned} · Sent ${r.counts.sent} · Completed ${r.counts.completed} · Failed ${r.counts.failed} · Skipped ${r.counts.skipped}`)}</div>}
           {r.availability && <AvailabilityLine availability={r.availability} />}
           {r.stop_call_index != null && <div className="muted" style={{ marginBottom: 12 }}>{t(`中止于第 ${r.stop_call_index + 1} 个请求；已完成样本仍参与结论`, `Stopped at request ${r.stop_call_index + 1}; completed samples still contribute to the verdict`)}</div>}
-          {v3 && !isFingerprint && r.quality_checks?.length ? (() => {
-            const anomalies = r.quality_checks!.filter((c) => c.status === 'fail' || c.status === 'warn')
-            const unavailable = r.quality_checks!.filter((c) => c.status === 'unknown')
-            const layers: [string, string][] = [
-              ['进模型前', t('进模型前', 'Before model')],
-              ['模型本身', t('模型本身', 'Model')],
-              ['输出与计量', t('输出与计量', 'Output & billing')],
-            ]
-            const flatItems = (items: Item[]) => (
-              <Space direction="vertical" size={12} style={{ width: '100%' }}>
-                {items.map((it) => (
-                  <div key={it.key + (it.rule_id ?? '')}>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: it.details ? 6 : 0 }}>
-                      <span>{statusIcon[it.status]}</span>
-                      <Typography.Text strong>{it.title}</Typography.Text>
-                      <Tag color={statusColor[it.status]}>{statusText[it.status]}</Tag>
-                      <Typography.Text type="secondary" style={{ flex: 1 }}>{it.summary}</Typography.Text>
-                    </div>
-                    {it.details && <div style={{ paddingLeft: 22 }}><Details item={it} /></div>}
-                  </div>
-                ))}
-              </Space>
-            )
-            return (
-              <>
-                <div style={{ marginBottom: 16 }}>
-                  <div style={{ marginBottom: 6 }}>
-                    <Typography.Text strong>{t('异常项', 'Anomalies')}</Typography.Text>
-                    <Space wrap style={{ marginLeft: 8 }}>
-                      {anomalies.length > 0
-                        ? anomalies.map((c) => <Tag key={c.number} color={statusColor[c.status]}>{c.number}. {c.title} · {statusText[c.status]}</Tag>)
-                        : <Typography.Text type="secondary">{t('本次未观察到异常', 'No anomaly observed in this run')}</Typography.Text>}
-                    </Space>
-                  </div>
-                  {unavailable.length > 0 && (
-                    <div>
-                      <Typography.Text type="secondary">{t('未测成 / 不可核验', 'Unavailable / unverified')}：</Typography.Text>
-                      <Space wrap style={{ marginLeft: 4 }}>
-                        {unavailable.map((c) => <Tag key={c.number}>{c.number}. {c.title}</Tag>)}
-                      </Space>
-                    </div>
-                  )}
-                </div>
-                {layers.map(([layerKey, layerLabel]) => (
-                  <div key={layerKey} style={{ marginBottom: 16 }}>
-                    <Typography.Text strong>{layerLabel}</Typography.Text>
-                    {r.quality_checks!.filter((c) => c.layer === layerKey).map((c) => (
-                      <Collapse
-                        key={c.number}
-                        size="small"
-                        ghost
-                        items={[{
-                          key: String(c.number),
-                          label: (
-                            <div style={{ display: 'flex', gap: 10, alignItems: 'baseline' }}>
-                              <span>{statusIcon[c.status]}</span>
-                              <span style={{ minWidth: 110, fontWeight: 500 }}>{c.number}. {c.title}</span>
-                              <Typography.Text type="secondary" style={{ flex: 1 }}>{checkSummary(c)}</Typography.Text>
-                              <Tag color={statusColor[c.status]}>{statusText[c.status]}</Tag>
-                            </div>
-                          ),
-                          children: flatItems(c.items),
-                        }]}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </>
-            )
-          })() : v3 && !isFingerprint ? (r.blocks ?? []).map((block) => (
+          {v3 && !isFingerprint ? (r.blocks ?? []).map((block) => (
             <div key={block.key} style={{ marginBottom: 12 }}>
               <Typography.Text strong>{block.title}</Typography.Text>
               {block.verdict && <Typography.Text style={{ marginLeft: 8 }}>{block.verdict}</Typography.Text>}
@@ -675,31 +750,6 @@ function Details({ item }: { item: Item }) {
     )
   }
   return <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12 }}>{JSON.stringify(d, null, 2)}</pre>
-}
-
-function checkSummary(check: { number?: number; status: Status; items: Item[] }): string {
-  const rank: Record<Status, number> = { fail: 5, warn: 4, unknown: 3, pass: 2, info: 1, na: 0 }
-  const items = check.items.filter((it) => it.summary)
-  if (!items.length) return ''
-  // 第 6 项优先展示难递推正确率对比，仅在覆盖异常/缺测时附带覆盖项
-  if (check.number === 6) {
-    const ans = items.find((it) => it.key === 'reasoning_answers')
-    const cov = items.find((it) => it.key === 'reasoning_coverage' && (it.status === 'fail' || it.status === 'unknown'))
-    return [ans?.summary, cov?.summary].filter(Boolean).join('；') || items[0].summary
-  }
-  // 第 11 项账面始终同时展示输出报数与缓存两项，避免异常吞掉另一项
-  if (check.number === 11) {
-    return items.map((it) => it.summary).join('；')
-  }
-  const severe = items.filter((it) => it.status === 'fail' || it.status === 'warn').sort((a, b) => rank[b.status] - rank[a.status])
-  const picked = severe.length > 0
-    ? severe
-    : check.status === 'unknown'
-      ? items.filter((it) => it.status === 'unknown')
-      : items
-  const limit = check.number === 10 ? 3 : 2
-  const shown = (picked.length > 0 ? picked : items).slice(0, limit).map((it) => it.summary)
-  return shown.join('；')
 }
 
 function short(s: string, n: number) {

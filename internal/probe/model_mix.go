@@ -3,6 +3,7 @@ package probe
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -60,16 +61,25 @@ func (p *plan) qualityModelMix(calls, anchors []Call) Item {
 		input    int64
 		hasInput bool
 	}
+	modelName := func(model string) string {
+		if model != "" && modelMatches(model, p.spec.UpstreamModel, p.spec.ModelAliases) {
+			return p.spec.UpstreamModel
+		}
+		return model
+	}
 	inputs := map[modelSession]map[int64]bool{}
+	shortInputs := map[string][]int64{}
 	for _, call := range anchors {
-		if !call.InputReported || attemptError(call, clean(call.Text) == "") != "" {
+		if !call.InputReported || call.InputTokens <= 0 || qualityCallIssue(call) != "" || attemptError(call, clean(call.Text) == "") != "" {
 			continue
 		}
-		key := modelSession{call.Model, call.Session}
+		model := modelName(call.Model)
+		key := modelSession{model, call.Session}
 		if inputs[key] == nil {
 			inputs[key] = map[int64]bool{}
 		}
 		inputs[key][call.InputTokens] = true
+		shortInputs[call.Prompt] = append(shortInputs[call.Prompt], call.InputTokens)
 	}
 	type groupRow struct {
 		mixGroup
@@ -90,14 +100,15 @@ func (p *plan) qualityModelMix(calls, anchors []Call) Item {
 			continue
 		}
 		sessions[call.Session] = true
-		key := groupKey{model: call.Model}
-		if candidates := inputs[modelSession{call.Model, call.Session}]; len(candidates) == 1 {
+		model := modelName(call.Model)
+		key := groupKey{model: model}
+		if candidates := inputs[modelSession{model, call.Session}]; len(candidates) == 1 {
 			for input := range candidates {
 				key.input, key.hasInput = input, true
 			}
 		}
 		// 短基准本身的用量可直接分组，即使同一会话出现多个实测值。
-		if call.InputReported && (call.Item == "anchor" || call.Item == "mix_anchor" || call.Item == "tokens" && index < 2) && inputs[modelSession{call.Model, call.Session}][call.InputTokens] {
+		if call.InputReported && (call.Item == "anchor" || call.Item == "mix_anchor" || call.Item == "tokens" && index < 2) && inputs[modelSession{model, call.Session}][call.InputTokens] {
 			key.input, key.hasInput = call.InputTokens, true
 		}
 		row := groups[key]
@@ -149,13 +160,22 @@ func (p *plan) qualityModelMix(calls, anchors []Call) Item {
 			}
 		}
 	}
-	features := 0
+	features, comparable := 0, 0
+	for _, samples := range shortInputs {
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		groups, start := 0, int64(0)
+		for _, n := range samples {
+			if groups == 0 || n-start > 1 {
+				groups++
+				start = n
+			}
+		}
+		features = max(features, groups)
+		comparable = max(comparable, len(samples))
+	}
 	groupDetails := make([]mixGroup, 0, len(rows))
 	for _, row := range rows {
 		row.Sessions = len(row.sessions)
-		if row.AnchorInput != nil {
-			features++
-		}
 		groupDetails = append(groupDetails, row.mixGroup)
 	}
 	item := Item{Key: "model_mix", Status: Unknown, Details: map[string]any{"requested_model": p.spec.UpstreamModel, "unreported": missing,
@@ -165,18 +185,22 @@ func (p *plan) qualityModelMix(calls, anchors []Call) Item {
 	switch {
 	case len(mismatches) > 0:
 		item.Status = Fail
-		item.Summary = fmt.Sprintf("型号不符 %d 次（其中推理答对 %d、答错 %d）", len(mismatches), right, wrong)
-	case reported > 0 && p.spec.UpstreamModel != "":
-		item.Status, item.Summary = Pass, "已上报型号均与请求一致"
-	case p.spec.UpstreamModel != "" && len(sessions) > 0:
-		// 不报型号按定稿记“未上报”，不判异常，也不算没测成；其余特征照常展示
-		item.Status, item.Summary = Pass, "型号未上报，无法核对型号"
+		item.Summary = fmt.Sprintf("型号不符 %d 次", len(mismatches))
+	case features > 1:
+		item.Status = Fail
+		item.Summary = fmt.Sprintf("同题短基准观察到 %d 组不同特征", features)
+	case reported == 0:
+		item.Summary = "没有已上报型号可核对"
+	case comparable < 2 || p.spec.UpstreamModel == "":
+		item.Summary = "缺可比较的同题短基准样本"
 	default:
-		item.Summary = "没测成：没有成功的响应可核对"
+		item.Status, item.Summary = Pass, "已上报型号一致，同题短基准未见多组特征"
 	}
-	if features > 1 {
-		item.Summary += "；观察到多组短基准响应特征"
+	if len(mismatches) > 0 && features > 1 {
+		item.Summary += fmt.Sprintf("；同题短基准观察到 %d 组不同特征", features)
 	}
-	item.Summary += fmt.Sprintf("；型号未上报 %d 次，成功会话 %d 个，可分辨特征组 %d 个；没发现不等于没有", missing, len(sessions), features)
+	if reported > 0 && missing > 0 {
+		item.Summary += fmt.Sprintf("；%d 次未上报型号", missing)
+	}
 	return item
 }
