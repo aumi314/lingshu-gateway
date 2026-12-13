@@ -89,7 +89,7 @@ function Root() {
           </div>
         ) : (
           <Routes>
-            <Route index element={branding.preset === 'academic-split' ? <LoginRoute /> : <Welcome />} />
+            <Route index element={<Welcome />} />
             <Route path="login" element={<LoginRoute />} />
             <Route path="register" element={user ? <Navigate to="/console" replace /> : <Register />} />
             <Route path="terms" element={<Legal kind="terms" />} />

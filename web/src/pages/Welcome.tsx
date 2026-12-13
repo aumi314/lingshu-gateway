@@ -158,11 +158,14 @@ const trackGlow = (e: MouseEvent<HTMLElement>) => {
 }
 
 export default function Welcome() {
-  const { user, t, lang, setPref } = useApp()
+  const { user, t, lang, setPref, branding } = useApp()
   const nav = useNavigate()
   const base = window.location.origin
   const [tab, setTab] = useState('claude')
   const [copied, setCopied] = useState('')
+  const zhName = branding.site_name || branding.site_english_name || '灵枢'
+  const enName = branding.site_english_name || branding.site_name || 'Lingshu'
+  const isDefaultBrand = zhName === '灵枢'
 
   const enter = () => nav(user ? '/console' : '/login')
   useReveal()
@@ -245,9 +248,10 @@ resp = client.chat.completions.create(
     <div className="ls-landing">
       <header className="ls-nav">
         <div className="ls-brand">
-          <Logo size={34} />
+          <Logo size={34} lightStroke={branding.logo_style === 'wenqu'} />
           <span className="ls-brand-name">
-            灵枢 <em>Lingshu</em>
+            {branding.site_name}{' '}
+            {branding.site_english_name && <em>{branding.site_english_name}</em>}
           </span>
         </div>
         <div className="ls-nav-actions">
@@ -275,8 +279,8 @@ resp = client.chat.completions.create(
           </h1>
           <p className="ls-lede ls-rise" style={{ animationDelay: '0.85s' }}>
             {t(
-              '灵枢把各家模型汇到一处。团队只需要一个地址、一把 key，调用体验和直连官方一模一样，每一笔花费都看得见。',
-              'Lingshu brings every vendor\'s models to one place. One endpoint and one key for the whole team — feels exactly like calling the vendor directly, with every cent on the record.',
+              `${zhName}把各家模型汇到一处。团队只需要一个地址、一把 key，调用体验和直连官方一模一样，每一笔花费都看得见。`,
+              `${enName} brings every vendor's models to one place. One endpoint and one key for the whole team — feels exactly like calling the vendor directly, with every cent on the record.`,
             )}
           </p>
           <div className="ls-cta ls-rise" style={{ animationDelay: '1s' }}>
@@ -327,8 +331,8 @@ resp = client.chat.completions.create(
           <h2>{t('只换一个地址', 'Change one line')}</h2>
           <p>
             {t(
-              '在控制台创建 API key，把官方地址换成灵枢的地址。已有的代码、工具和工作流不用动。',
-              'Create an API key in the console and swap the vendor\'s endpoint for Lingshu\'s. Your code, tools and workflows stay as they are.',
+              `在控制台创建 API key，把官方地址换成${zhName}的地址。已有的代码、工具和工作流不用动。`,
+              `Create an API key in the console and swap the vendor's endpoint for ${enName}'s. Your code, tools and workflows stay as they are.`,
             )}
           </p>
           <button className="ls-btn ls-btn-primary" onClick={enter}>
@@ -360,13 +364,19 @@ resp = client.chat.completions.create(
       </section>
 
       <footer className="ls-footer">
-        <blockquote data-reveal>
-          <p>经脉者，所以能决死生，处百病，调虚实，不可不通。</p>
-          <cite>——《灵枢·经脉》</cite>
-        </blockquote>
+        {isDefaultBrand ? (
+          <blockquote data-reveal>
+            <p>经脉者，所以能决死生，处百病，调虚实，不可不通。</p>
+            <cite>——《灵枢·经脉》</cite>
+          </blockquote>
+        ) : branding.login_slogan ? (
+          <blockquote data-reveal>
+            <p>{branding.login_slogan.replace(/\n+/g, '，')}。</p>
+          </blockquote>
+        ) : null}
         <div className="ls-footer-line">
-          <span>灵枢 Lingshu</span>
-          <span>{t('团队内部使用 · 账号由管理员创建', 'Internal use · accounts created by admins')}</span>
+          <span>{branding.site_name}{branding.site_english_name && branding.site_english_name !== branding.site_name ? ` ${branding.site_english_name}` : ''}</span>
+          <span>{branding.login_footer || t('团队内部使用 · 账号由管理员创建', 'Internal use · accounts created by admins')}</span>
         </div>
       </footer>
     </div>
