@@ -239,7 +239,8 @@ func (s *Server) sendEmailCode(w http.ResponseWriter, r *http.Request) {
 	}
 	accounts, err := s.Store.MailAccounts(r.Context())
 	if err == nil {
-		err = s.mail.send(r.Context(), s.Store, accounts, email, "Lingshu 注册验证码", "你的 Lingshu 注册验证码是 "+digits+"，15 分钟内有效。如非本人操作，请忽略这封邮件。")
+		brand := s.siteBranding(r.Context()).EffectiveDisplayName()
+		err = s.mail.send(r.Context(), s.Store, accounts, email, brand+" 注册验证码", "你的 "+brand+" 注册验证码是 "+digits+"，15 分钟内有效。如非本人操作，请忽略这封邮件。")
 	}
 	keep := err == nil
 	status := "submitted"

@@ -56,16 +56,17 @@ function LoginRoute() {
 }
 
 function Root() {
-  const { user, loading, dark, lang } = useApp()
+  const { user, loading, dark, lang, branding } = useApp()
   const reducedMotion = useReducedMotion()
   dayjs.locale(lang === 'zh' ? 'zh-cn' : 'en')
+  const primaryColor = branding.preset === 'academic-split' ? '#185f63' : '#4d6bfe'
   return (
     <ConfigProvider
       locale={lang === 'zh' ? zhCN : enUS}
       theme={{
         algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
         token: {
-          colorPrimary: '#4d6bfe',
+          colorPrimary: primaryColor,
           borderRadius: 8,
           // 组件动效和自写的 CSS 同一套曲线与时长（motion.css）；系统要求减少动态效果时整体关掉
           motion: !reducedMotion,
@@ -88,7 +89,7 @@ function Root() {
           </div>
         ) : (
           <Routes>
-            <Route index element={<Welcome />} />
+            <Route index element={branding.preset === 'academic-split' ? <LoginRoute /> : <Welcome />} />
             <Route path="login" element={<LoginRoute />} />
             <Route path="register" element={user ? <Navigate to="/console" replace /> : <Register />} />
             <Route path="terms" element={<Legal kind="terms" />} />

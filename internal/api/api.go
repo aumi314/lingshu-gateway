@@ -127,6 +127,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/admin/logs", s.admin(s.adminLogs))
 	mux.HandleFunc("GET /api/admin/logs/{id}/conversation", s.admin(s.logConversation))
+	mux.HandleFunc("GET /api/site-config", s.getSiteConfig)
 	mux.HandleFunc("GET /api/admin/settings", s.admin(s.getSettings))
 	mux.HandleFunc("PUT /api/admin/settings", s.admin(s.putSettings))
 
@@ -136,7 +137,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 
 	// 其余路径交给前端页面
 	if s.Web != nil {
-		mux.Handle("/", Static(s.Web))
+		mux.Handle("/", StaticWithBranding(s.Web, s.siteBranding))
 	}
 }
 

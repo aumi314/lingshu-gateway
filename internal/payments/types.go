@@ -35,6 +35,14 @@ type Config struct {
 	Secrets           map[string]string `json:"-"`
 	ConfiguredSecrets map[string]bool   `json:"configured_secrets"`
 	Methods           []Method          `json:"methods"`
+	SiteName          string            `json:"-"`
+}
+
+func (c Config) brandName() string {
+	if s := strings.TrimSpace(c.SiteName); s != "" {
+		return s
+	}
+	return "Lingshu"
 }
 
 func DefaultConfig(provider string, rate decimal.Decimal) Config {
