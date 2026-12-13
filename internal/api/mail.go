@@ -134,7 +134,8 @@ func (g *mailGateway) send(ctx context.Context, s *store.Store, accounts []store
 		}
 		token, err := g.token(ctx, s, a, false)
 		if err == nil {
-			payload := map[string]any{"message": map[string]any{"subject": subject, "body": map[string]string{"contentType": "Text", "content": text}, "from": map[string]any{"emailAddress": map[string]string{"address": a.Email, "name": "Lingshu"}}, "toRecipients": []any{map[string]any{"emailAddress": map[string]string{"address": to}}}}, "saveToSentItems": true}
+			fromName := s.Branding(ctx).EffectiveMailFrom()
+			payload := map[string]any{"message": map[string]any{"subject": subject, "body": map[string]string{"contentType": "Text", "content": text}, "from": map[string]any{"emailAddress": map[string]string{"address": a.Email, "name": fromName}}, "toRecipients": []any{map[string]any{"emailAddress": map[string]string{"address": to}}}}, "saveToSentItems": true}
 			raw, _ := json.Marshal(payload)
 			req, _ := http.NewRequestWithContext(ctx, "POST", g.graphURL, bytes.NewReader(raw))
 			req.Header.Set("Content-Type", "application/json")
@@ -336,7 +337,8 @@ func (s *Server) testMailAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Enabled = true
-	if err := s.mail.send(r.Context(), s.Store, []store.MailAccount{a}, to, "Lingshu Outlook delivery test", "This is an authorized Lingshu email delivery test. No action is required."); err != nil {
+	brand := s.siteBranding(r.Context()).EffectiveMailFrom()
+	if err := s.mail.send(r.Context(), s.Store, []store.MailAccount{a}, to, brand+" Outlook delivery test", "This is an authorized "+brand+" email delivery test. No action is required."); err != nil {
 		mailFailure(w, err)
 		return
 	}

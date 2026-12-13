@@ -63,7 +63,7 @@ func (g *Gateway) waffoCheckout(ctx context.Context, c Config, o Order, base str
 	if err != nil {
 		return nil, err
 	}
-	res, err := client.Order().Create(ctx, &worder.CreateOrderParams{PaymentRequestID: o.ID, MerchantOrderID: o.ID, OrderCurrency: o.Currency, OrderAmount: o.Amount.StringFixed(2), OrderDescription: "Lingshu API wallet top-up", NotifyURL: NotifyURL(base, c), SuccessRedirectURL: ReturnURL(base, o.ID), FailedRedirectURL: ReturnURL(base, o.ID), CancelRedirectURL: ReturnURL(base, o.ID), UserInfo: &worder.UserInfo{UserID: BuyerID(o), UserTerminal: "WEB"}, PaymentInfo: &worder.PaymentInfo{ProductName: "ONE_TIME_PAYMENT"}, GoodsInfo: &worder.GoodsInfo{GoodsURL: ReturnURL(base, o.ID)}}, nil)
+	res, err := client.Order().Create(ctx, &worder.CreateOrderParams{PaymentRequestID: o.ID, MerchantOrderID: o.ID, OrderCurrency: o.Currency, OrderAmount: o.Amount.StringFixed(2), OrderDescription: c.brandName() + " API wallet top-up", NotifyURL: NotifyURL(base, c), SuccessRedirectURL: ReturnURL(base, o.ID), FailedRedirectURL: ReturnURL(base, o.ID), CancelRedirectURL: ReturnURL(base, o.ID), UserInfo: &worder.UserInfo{UserID: BuyerID(o), UserTerminal: "WEB"}, PaymentInfo: &worder.PaymentInfo{ProductName: "ONE_TIME_PAYMENT"}, GoodsInfo: &worder.GoodsInfo{GoodsURL: ReturnURL(base, o.ID)}}, nil)
 	if err != nil || res == nil || !res.IsSuccess() || res.GetData() == nil {
 		return nil, errors.New("Waffo 创建订单失败，请核对配置并刷新订单")
 	}
@@ -294,13 +294,13 @@ func (g *Gateway) CreatePancakeProduct(ctx context.Context, c Config, base strin
 		return out, errors.New("Pancake 凭据格式不正确")
 	}
 	if out.StoreID == "" {
-		res, err := client.Stores.Create(ctx, pancake.CreateStoreParams{Name: "Lingshu"})
+		res, err := client.Stores.Create(ctx, pancake.CreateStoreParams{Name: c.brandName()})
 		if err != nil {
 			return out, errors.New("创建店铺失败，请刷新目录核对是否已创建")
 		}
 		out.StoreID = res.Store.ID
 	}
-	res, err := client.OnetimeProducts.Create(ctx, pancake.CreateOnetimeProductParams{StoreID: out.StoreID, Name: "Lingshu API wallet top-up", Prices: pancake.Prices{"USD": {Amount: "1.00", TaxCategory: pancake.TaxCategory("saas")}}, SuccessURL: pancake.Ptr(ReturnURL(base, ""))})
+	res, err := client.OnetimeProducts.Create(ctx, pancake.CreateOnetimeProductParams{StoreID: out.StoreID, Name: c.brandName() + " API wallet top-up", Prices: pancake.Prices{"USD": {Amount: "1.00", TaxCategory: pancake.TaxCategory("saas")}}, SuccessURL: pancake.Ptr(ReturnURL(base, ""))})
 	if err != nil {
 		return out, errors.New("店铺已保留，创建商品失败；请使用店铺 ID 重试")
 	}

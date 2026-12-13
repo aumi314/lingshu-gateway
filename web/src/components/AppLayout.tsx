@@ -47,7 +47,7 @@ function PageView() {
 }
 
 export default function AppLayout() {
-  const { user, t } = useApp()
+  const { user, t, branding } = useApp()
   const nav = useNavigate()
   const { pathname } = useLocation()
   const { token } = theme.useToken()
@@ -93,7 +93,8 @@ export default function AppLayout() {
       <div style={{ padding: '20px 22px 16px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 10 }} onClick={() => go('/console')}>
         <Logo size={28} />
         <Typography.Title level={4} style={{ margin: 0 }}>
-          灵枢 <span style={{ fontWeight: 400, fontSize: 15, opacity: 0.6 }}>Lingshu</span>
+          {branding.site_name}{' '}
+          {branding.site_english_name && <span style={{ fontWeight: 400, fontSize: 15, opacity: 0.6 }}>{branding.site_english_name}</span>}
         </Typography.Title>
       </div>
       <Menu
@@ -146,7 +147,8 @@ export default function AppLayout() {
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }} onClick={() => go('/console')}>
             <Logo size={22} />
           <Typography.Text strong style={{ fontSize: 16 }}>
-            灵枢 <span style={{ fontWeight: 400, fontSize: 14, opacity: 0.6 }}>Lingshu</span>
+            {branding.site_name}{' '}
+            {branding.site_english_name && <span style={{ fontWeight: 400, fontSize: 14, opacity: 0.6 }}>{branding.site_english_name}</span>}
           </Typography.Text>
           </span>
         </div>

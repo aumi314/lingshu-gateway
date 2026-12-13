@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import dayjs from 'dayjs'
 import { del, get, post, put, type Project } from '../../api'
 import { useApp } from '../../app'
+import { DEFAULT_BRANDING, normalizeBranding, WENQU_PRESET, type SiteBranding } from '../../branding'
 import PaymentSettings from '../../components/PaymentSettings'
 import RedeemCodes from '../../components/RedeemCodes'
 import MailAccounts, { type MailAccount } from '../../components/MailAccounts'
@@ -14,13 +15,13 @@ type GeneratedCode = { id: number; prefix: string; code: string }
 
 type FXStatus = { source: string; date?: string; rate?: string; checked_at?: string; error?: string }
 type CallLimits = { user_concurrency: number; user_rpm: number; reserve_output_tokens: number; bridge_responses_to_messages?: boolean; bridge_messages_to_responses?: boolean; capture_conversations?: boolean; projects_enabled?: boolean }
-type Settings = { call_limits?: CallLimits; cny_per_usd: string; payment_enabled: boolean; redeem_enabled: boolean; registration_enabled?: boolean; registration_code_required?: boolean; registration_email_required?: boolean; registration_mode?: string; api_base_url: string; timezone?: string; fx_mode?: string; fx_status?: FXStatus; announcement?: string; user_agreement?: string; privacy_policy?: string }
+type Settings = { call_limits?: CallLimits; cny_per_usd: string; payment_enabled: boolean; redeem_enabled: boolean; registration_enabled?: boolean; registration_code_required?: boolean; registration_email_required?: boolean; registration_mode?: string; api_base_url: string; timezone?: string; fx_mode?: string; fx_status?: FXStatus; announcement?: string; user_agreement?: string; privacy_policy?: string; branding?: Partial<SiteBranding> }
 
 // 协议正文最长 10 万字，和后端一致
 const maxLegalLength = 100000
 
 export default function System() {
-  const { t, reload, user, money } = useApp()
+  const { t, reload, reloadBranding, user, money } = useApp()
   const { message } = App.useApp()
   const [params, setParams] = useSearchParams()
   const [fxMode, setFXMode] = useState<'manual' | 'live'>('manual')
@@ -44,6 +45,8 @@ export default function System() {
   const [savingNotice, setSavingNotice] = useState(false)
   const [agreementForm] = Form.useForm<{ user_agreement: string }>()
   const [privacyForm] = Form.useForm<{ privacy_policy: string }>()
+  const [brandingForm] = Form.useForm<SiteBranding>()
+  const [savingBranding, setSavingBranding] = useState(false)
   const [savingAgreement, setSavingAgreement] = useState(false)
   const [savingPrivacy, setSavingPrivacy] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -113,6 +116,7 @@ export default function System() {
     noticeForm.setFieldsValue({ announcement: s.announcement ?? '' })
     agreementForm.setFieldsValue({ user_agreement: s.user_agreement ?? '' })
     privacyForm.setFieldsValue({ privacy_policy: s.privacy_policy ?? '' })
+    brandingForm.setFieldsValue(normalizeBranding(s.branding))
     setPaymentEnabled(s.payment_enabled)
     setRedeemEnabled(s.redeem_enabled)
     const reg = normalizeRegistration({ enabled: s.registration_enabled, code_required: s.registration_code_required, email_required: s.registration_email_required, mode: s.registration_mode })
@@ -376,6 +380,19 @@ export default function System() {
     }
   }
 
+  const saveBranding = async (values: SiteBranding) => {
+    setSavingBranding(true)
+    try {
+      await put('/api/admin/settings', { branding: values })
+      await reloadBranding()
+      message.success(t('站点品牌设置已保存', 'Site branding saved'))
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSavingBranding(false)
+    }
+  }
+
   return (
     <div className="page">
       <Typography.Title level={3} className="page-title">
@@ -387,6 +404,78 @@ export default function System() {
         items={[
           { key: 'operations', label: t('主设置', 'Main settings'), forceRender: true, children: (
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Card
+              title={t('站点品牌', 'Site branding')}
+              extra={
+                <Space>
+                  <Button size="small" onClick={() => brandingForm.setFieldsValue(DEFAULT_BRANDING)}>
+                    {t('填入灵枢默认', 'Fill Lingshu default')}
+                  </Button>
+                  <Button size="small" onClick={() => brandingForm.setFieldsValue(WENQU_PRESET)}>
+                    {t('填入问渠预设', 'Fill Wenqu preset')}
+                  </Button>
+                </Space>
+              }
+            >
+              <Typography.Paragraph type="secondary">
+                {t(
+                  '配置站点名称、邮件发件名、外观主题和登录页文案。切换外观后无需改代码或重新编译，刷新即生效。',
+                  'Configure site name, mail sender name, theme preset, and login page copy without rebuilding.',
+                )}
+              </Typography.Paragraph>
+              <Form form={brandingForm} layout="vertical" onFinish={saveBranding} initialValues={DEFAULT_BRANDING} style={{ maxWidth: 680 }}>
+                <Form.Item name="preset" label={t('外观主题', 'Theme preset')}>
+                  <Radio.Group
+                    options={[
+                      { value: 'default', label: t('默认暗色（灵枢风）', 'Default dark (Lingshu)') },
+                      { value: 'academic-split', label: t('深青绿 · 学术左右分栏', 'Academic teal split') },
+                    ]}
+                  />
+                </Form.Item>
+                <Form.Item name="logo_style" label={t('标志样式', 'Logo style')}>
+                  <Radio.Group
+                    options={[
+                      { value: 'lingshu', label: t('灵枢（玉琮）', 'Lingshu') },
+                      { value: 'wenqu', label: t('问渠（清泉）', 'Wenqu') },
+                    ]}
+                  />
+                </Form.Item>
+                <Space wrap size={12} style={{ width: '100%' }}>
+                  <Form.Item name="site_name" label={t('站点名称', 'Site name')} style={{ minWidth: 200 }}>
+                    <Input maxLength={40} placeholder="灵枢" />
+                  </Form.Item>
+                  <Form.Item name="site_english_name" label={t('英文名称', 'English name')} style={{ minWidth: 200 }}>
+                    <Input maxLength={40} placeholder="Lingshu" />
+                  </Form.Item>
+                  <Form.Item name="mail_from_name" label={t('邮件发件名（留空用英文名）', 'Mail sender name')} style={{ minWidth: 200 }}>
+                    <Input maxLength={40} placeholder="Lingshu" />
+                  </Form.Item>
+                </Space>
+                <Space wrap size={12} style={{ width: '100%' }}>
+                  <Form.Item name="login_title" label={t('登录页标题（留空自动生成）', 'Login title')} style={{ minWidth: 220 }}>
+                    <Input maxLength={60} placeholder={t('如：登录问渠', 'e.g. Sign in')} />
+                  </Form.Item>
+                  <Form.Item name="account_label" label={t('账号栏标签', 'Account label')} style={{ minWidth: 200 }}>
+                    <Input maxLength={40} placeholder={t('如：工号 / 邮箱', 'e.g. ID / Email')} />
+                  </Form.Item>
+                  <Form.Item name="account_placeholder" label={t('账号输入框提示', 'Account placeholder')} style={{ minWidth: 220 }}>
+                    <Input maxLength={80} placeholder="name@university.edu.cn" />
+                  </Form.Item>
+                </Space>
+                <Form.Item name="login_subtitle" label={t('登录页副标题', 'Login subtitle')}>
+                  <Input maxLength={120} placeholder={t('如：课题组及校内教师的科研智能支撑平台', 'Subtitle on the login page')} />
+                </Form.Item>
+                <Form.Item name="login_slogan" label={t('左侧竖排标语（学术分栏生效，换行分两列）', 'Left vertical slogan (academic split, newline for two columns)')}>
+                  <Input.TextArea rows={2} maxLength={200} placeholder={'问渠那得清如许\n为有源头活水来'} />
+                </Form.Item>
+                <Form.Item name="login_footer" label={t('关闭自助注册时的底部提示', 'Footer note when registration is closed')}>
+                  <Input maxLength={160} placeholder={t('如：首次使用，请联系课题组管理员开通账号', 'Contact admin note')} />
+                </Form.Item>
+                <Button type="primary" htmlType="submit" loading={savingBranding} disabled={loading}>
+                  {t('保存站点品牌', 'Save branding')}
+                </Button>
+              </Form>
+            </Card>
             <Card title={t('项目', 'Projects')}>
               <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 8 }}>
                 <Typography.Text>{t('开启项目功能', 'Enable projects')}</Typography.Text>

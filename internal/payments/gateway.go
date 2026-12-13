@@ -87,13 +87,13 @@ func (g *Gateway) Checkout(ctx context.Context, c Config, o Order, base string) 
 		}
 		notify, _ := url.Parse(NotifyURL(base, c))
 		ret, _ := url.Parse(ReturnURL(base, o.ID))
-		u, fields, err := client.Purchase(&epay.PurchaseArgs{Type: o.Method, ServiceTradeNo: o.ID, Name: "Lingshu API 钱包充值", Money: o.Amount.StringFixed(2), Device: epay.PC, NotifyUrl: notify, ReturnUrl: ret})
+		u, fields, err := client.Purchase(&epay.PurchaseArgs{Type: o.Method, ServiceTradeNo: o.ID, Name: c.brandName() + " API 钱包充值", Money: o.Amount.StringFixed(2), Device: epay.PC, NotifyUrl: notify, ReturnUrl: ret})
 		if err != nil {
 			return nil, err
 		}
 		return &Action{Type: "form", URL: u, Fields: fields}, nil
 	case "stripe":
-		p := &stripe.CheckoutSessionParams{Params: stripe.Params{Context: ctx}, ClientReferenceID: stripe.String(o.ID), Mode: stripe.String("payment"), SuccessURL: stripe.String(ReturnURL(base, o.ID)), CancelURL: stripe.String(ReturnURL(base, o.ID)), LineItems: []*stripe.CheckoutSessionLineItemParams{{Quantity: stripe.Int64(1), PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{Currency: stripe.String(strings.ToLower(o.Currency)), UnitAmount: stripe.Int64(o.Amount.Shift(2).IntPart()), ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{Name: stripe.String("Lingshu API wallet top-up")}}}}}
+		p := &stripe.CheckoutSessionParams{Params: stripe.Params{Context: ctx}, ClientReferenceID: stripe.String(o.ID), Mode: stripe.String("payment"), SuccessURL: stripe.String(ReturnURL(base, o.ID)), CancelURL: stripe.String(ReturnURL(base, o.ID)), LineItems: []*stripe.CheckoutSessionLineItemParams{{Quantity: stripe.Int64(1), PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{Currency: stripe.String(strings.ToLower(o.Currency)), UnitAmount: stripe.Int64(o.Amount.Shift(2).IntPart()), ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{Name: stripe.String(c.brandName() + " API wallet top-up")}}}}}
 		p.SetIdempotencyKey(o.ID)
 		client := g.stripe(c)
 		result, err := client.New(p)

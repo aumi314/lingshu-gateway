@@ -295,3 +295,156 @@
     stroke-dashoffset: 0;
   }
 }
+
+/* ---- 学术左右分栏登录页（如问渠 Wenqu） ---- */
+.ls-acad {
+  min-height: 100dvh;
+  display: flex;
+  background: #ffffff;
+  color: #1f2937;
+}
+.ls-acad-side {
+  position: relative;
+  flex: 0 0 43.5%;
+  min-width: 360px;
+  background: #185f63;
+  color: #ffffff;
+  padding: 28px 34px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+.ls-acad-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: #ffffff;
+  width: fit-content;
+}
+.ls-acad-brand-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+.ls-acad-brand-name em {
+  font-style: normal;
+  font-size: 18px;
+  font-weight: 400;
+  letter-spacing: 0.12em;
+  color: rgba(255, 255, 255, 0.85);
+}
+.ls-acad-poem {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: clamp(16px, 5vw, 56px);
+  padding-bottom: 24px;
+  gap: 14px;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+}
+.ls-acad-poem-sub {
+  margin: 0;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", serif;
+  font-size: 18px;
+  font-weight: 400;
+  letter-spacing: 0.24em;
+  color: rgba(255, 255, 255, 0.78);
+  align-self: flex-start;
+  padding-top: 4px;
+}
+.ls-acad-poem-main {
+  margin: 0;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", serif;
+  font-size: clamp(30px, 3vw, 38px);
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  color: #ffffff;
+}
+.ls-acad-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px clamp(24px, 6vw, 72px);
+  background: #ffffff;
+}
+.ls-acad-panel {
+  width: 100%;
+  max-width: 460px;
+}
+.ls-acad-title {
+  margin: 0 0 10px;
+  font-size: 26px;
+  font-weight: 600;
+  color: #1f2937;
+  line-height: 1.3;
+}
+.ls-acad-subtitle {
+  margin: 0 0 32px;
+  font-size: 15px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+.ls-acad-panel .ant-form-item-label > label {
+  font-size: 15px;
+  color: #4b5563;
+  font-weight: 500;
+}
+.ls-acad-panel .ant-input,
+.ls-acad-panel .ant-input-affix-wrapper {
+  background: #f3f4f6;
+  border-color: #e5e7eb;
+  border-radius: 10px;
+}
+.ls-acad-panel .ant-input-affix-wrapper input {
+  background: transparent;
+}
+.ls-acad-panel .ant-input:focus,
+.ls-acad-panel .ant-input-affix-wrapper-focused {
+  background: #ffffff;
+  border-color: #185f63;
+  box-shadow: 0 0 0 2px rgba(24, 95, 99, 0.14);
+}
+.ls-acad-panel .ant-btn-primary {
+  margin-top: 8px;
+  height: 48px;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  box-shadow: none;
+}
+.ls-acad-foot {
+  margin-top: 24px;
+  font-size: 14px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+.ls-acad-foot a {
+  color: #185f63;
+  margin-left: 6px;
+}
+
+@media (max-width: 840px) {
+  .ls-acad {
+    flex-direction: column;
+  }
+  .ls-acad-side {
+    flex: none;
+    min-width: 0;
+    padding: 20px 24px;
+  }
+  .ls-acad-poem {
+    display: none;
+  }
+  .ls-acad-main {
+    align-items: flex-start;
+    padding: 36px 24px 48px;
+  }
+}
