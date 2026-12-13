@@ -145,6 +145,9 @@ export default function AuthShell({ variant, subtitle, children, footer }: { var
             </div>
           </aside>
           <main className="ls-acad-main">
+            <button type="button" className="ls-acad-lang" onClick={() => setPref({ language: lang === 'zh' ? 'en' : 'zh' })}>
+              {lang === 'zh' ? 'EN' : '中文'}
+            </button>
             <section className="ls-acad-panel">
               <h1 className="ls-acad-title">{defaultTitle}</h1>
               {subtitle && <p className="ls-acad-subtitle">{subtitle}</p>}

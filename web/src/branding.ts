@@ -39,8 +39,8 @@ export const WENQU_PRESET: SiteBranding = {
   login_title: '登录问渠',
   login_subtitle: '课题组及校内教师的科研智能支撑平台',
   login_slogan: '问渠那得清如许\n为有源头活水来',
-  account_label: '工号 / 邮箱',
-  account_placeholder: 'name@university.edu.cn',
+  account_label: '用户名',
+  account_placeholder: '请输入用户名',
   login_footer: '首次使用，请联系课题组管理员开通账号',
 }
 

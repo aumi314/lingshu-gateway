@@ -302,6 +302,7 @@
   display: flex;
   background: #ffffff;
   color: #1f2937;
+  color-scheme: light;
 }
 .ls-acad-side {
   position: relative;
@@ -367,12 +368,29 @@
   color: #ffffff;
 }
 .ls-acad-main {
+  position: relative;
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 40px clamp(24px, 6vw, 72px);
   background: #ffffff;
+}
+.ls-acad-lang {
+  position: absolute;
+  top: 24px;
+  right: 28px;
+  background: transparent;
+  border: 1px solid #d1d5db;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+  color: #4b5563;
+  cursor: pointer;
+}
+.ls-acad-lang:hover {
+  border-color: #185f63;
+  color: #185f63;
 }
 .ls-acad-panel {
   width: 100%;
@@ -410,6 +428,14 @@
   background: #ffffff;
   border-color: #185f63;
   box-shadow: 0 0 0 2px rgba(24, 95, 99, 0.14);
+}
+.ls-acad-panel input:-webkit-autofill,
+.ls-acad-panel input:-webkit-autofill:hover,
+.ls-acad-panel input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px #f3f4f6 inset !important;
+  -webkit-text-fill-color: #1f2937 !important;
+  caret-color: #1f2937;
+  transition: background-color 9999s ease-out 0s;
 }
 .ls-acad-panel .ant-btn-primary {
   margin-top: 8px;
