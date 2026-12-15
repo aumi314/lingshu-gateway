@@ -5,7 +5,7 @@
 # 破坏性迁移暂停：确认后执行  touch /var/lib/lingshu-deploy/approve-<完整提交号>
 set -euo pipefail
 
-release_url=https://github.com/aumi314/lingshu/releases/download/main-latest
+release_url=https://github.com/aumi314/lingshu-gateway/releases/download/main-latest
 state=/var/lib/lingshu-deploy
 opt=/opt/lingshu
 backup_dir=/var/backups/lingshu
