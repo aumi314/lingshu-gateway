@@ -1,6 +1,8 @@
 # 部署与运维
 
-项目在本机 WSL 管理源码和构建，部署到个人 DMIT 洛杉矶服务器。仓库为 `https://github.com/aumi314/lingshu`，线上入口为 `https://gateway.piqode.com`，默认 API Base URL 为 `https://gateway.piqode.com/v1`。
+项目在本机 WSL 管理源码和构建，仓库为 `https://github.com/aumi314/lingshu-gateway`。目前运行两套实例，**共用同一份官方二进制**（通过后台「系统设置 → 站点品牌」区分品牌与登录页主题）：
+- **DMIT 商业版**：部署在个人 DMIT 洛杉矶服务器（`45.59.185.30`），线上入口 `https://gateway.piqode.com`，默认 API Base URL `https://gateway.piqode.com/v1`，由 `lingshu-deploy.timer` 自动拉取 `main-latest` 发布。
+- **UM580D 团队版（问渠 Wenqu）**：部署在课题组实体机 `um580d`（本地 PostgreSQL 18 + Nginx + 千兆校园网有线 `eno1`），线上入口 `https://lingshu.focuskeeper.cn`（经已备案的腾讯云 `42.192.106.29` 隧道反代；未备案域名 `lingshu.piqode.com` 走腾讯云 443 会触发 ICP 拦截），当前从 `main-latest` 手动同步官方二进制（暂未接自动拉取）。
 
 ## 当前运行基线
 
