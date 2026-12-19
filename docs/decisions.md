@@ -608,9 +608,11 @@
 - 同一个官方二进制内置默认灵枢门面；部署时可用 `LINGSHU_STOREFRONT_DIR` 挂载可信的自定义静态门面，不再把品牌写进数据库或后台。旧库 `settings.site_branding` 原样保留，程序不读不写；后台删除品牌卡和 `PUT /api/admin/settings` 的 `branding` 字段，接口收到 `branding` 返回 400。
 - 品牌只从部署环境读取：`LINGSHU_SITE_NAME`（默认 灵枢）、`LINGSHU_SITE_ENGLISH_NAME`（默认 Lingshu）、`LINGSHU_MAIL_FROM_NAME`（留空依次回退英文名、站点名）、`LINGSHU_PRIMARY_COLOR`（默认 `#4d6bfe`，只接受 `#rrggbb`）、`LINGSHU_LOGO_URL`（同源根路径，禁止外链、协议相对路径和穿越）、`LINGSHU_STOREFRONT_DIR`。标题、侧栏、控制台明暗主题主色及交互态、邮件正文/主题/发件名、支付商品名都读取这套配置；默认值保持灵枢原体验。
 - `GET /api/site-config` 只返回展示必要字段 `site_name`、`site_english_name`、`primary_color`、`logo_url`（`Cache-Control: no-cache`）；服务端返回内置 `index.html` 时替换 `<title>`、按需替换图标链接，并注入 `lingshu-site-config` 与 `lingshu-runtime` JSON（转义 `<` 等，防闭合注入），避免首屏闪烁。`LINGSHU_LOGO_URL` 为空时内置门面继续使用内置灵枢标志。
-- 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标（`favicon.ico`、`favicon.svg`、`apple-touch-icon.png`、`favicon-16x16.png`、`favicon-32x32.png`、`favicon-48x48.png`、`favicon-96x96.png`、`favicon-192x192.png`、`favicon-512x512.png`）和 `/storefront/*` 独立资源；`/console` 子树、`/assets`、健康检查、API、协议和支付回调仍由内置程序提供。静态文件经 `os.Root` 隔离只读普通文件，拒绝穿越、目录和符号链接；缺资源与未知路径返回 404。外部门面 HTML 带 CSP，限制外链脚本并禁止 Service Worker。
+- 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标和 `/storefront/*` 独立资源；`/console` 子树、`/assets`、健康检查、API、协议和支付回调仍由内置程序提供。静态文件经 `os.Root` 隔离只读普通文件，拒绝穿越、目录和符号链接；缺资源与未知路径返回 404。站点图标和 `manifest.json` 都按需提供，运行时只认五个页面、存在的同名图标和 `/storefront/*` 普通文件，不强制九个图标或清单。外部门面 HTML 带 CSP，限制外链脚本并禁止 Service Worker。
 - 外部门面模式下，退出、改密、会话失效和未登录进入 `/console` 都走整页 `/login`；回跳参数 `next` 只接受同源 `/console` 子树（含 `/console` 本身）并保留查询与片段（如 `/console/wallet?order=...`），拒绝其他源、协议相对、反斜杠、点段和非 `/console` 路径。已登录访问 `/login`、`/register` 直接跳过；`/api/me` 401 视为未登录，网络错误或 5xx 保留错误状态并允许重试，不当作未登录跳转。默认内置路由保持原有 SPA 登录回跳行为，并同样做安全校验。
-- 独立视觉门面放在公开仓库外单独交付，源码可重建、产物为独立静态包；公开仓库只保留默认灵枢门面和通用门面规范 `docs/storefront.md` 与可复用验证模块。
+- 外部门面首页只保留一个主入口：已登录指向安全 `next` 或 `/console`，未登录指向 `/login`（有安全 `next` 时带上）；注册开放时隐藏“联系管理员开通账号”提示。公开页面共用控制台偏好键 `lingshu.prefs` 保存语言，首页可切换中英文，登录、注册、条款、隐私页和控制台延续同一语言。
+- 路径守卫只在外部门面挂载时启用，拦截非网关路径中的点段、空段、反斜杠、控制字符和编码分隔符；`/api/*`、`/v1/*` 保持原 ServeMux 归一化与 `/v1/v1/*` 合并，默认内置模式不套守卫。
+- 独立视觉门面放在公开仓库外单独交付，源码可重建、产物为独立静态包；公开仓库只保留默认灵枢门面、通用门面规范 `docs/storefront.md` 和可直接复用的官方人机验证浏览器模块 `scripts/storefront/captcha.js`（内置控制台与外部静态门面共用同一份工作量证明实现）。
 
 ---
 

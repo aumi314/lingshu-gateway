@@ -41,8 +41,8 @@ LINGSHU_LOGO_URL=/storefront/logo.svg
 
 构建、验证、原子切换与回滚：
 
-1. 在门面源码目录构建并验证静态包，构建时保留上一版已哈希资源，避免旧标签页请求旧哈希时 404；公开仓库的官方验证模块为 `node scripts/storefront/validate.mjs <目录>`，完整规则见 [站点门面规范](storefront.md)。
-2. 把新包复制到 `/opt/lingshu/storefront/site-<manifest 哈希>`，目录内只放普通文件；用临时符号链接加 `mv -Tf` 原子替换 `current`，重启 `lingshu.service`（门面目录在进程启动时用 `os.Root` 打开）。
+1. 在门面源码目录构建并自检静态包，构建时保留上一版已哈希资源，避免旧标签页请求旧哈希时 404；公开仓库不再提供静态包验证器，审查清单和可复用的人机验证浏览器模块见 [站点门面规范](storefront.md)。
+2. 把新包复制到 `/opt/lingshu/storefront/site-<构建哈希>`，目录内只放普通文件；用临时符号链接加 `mv -Tf` 原子替换 `current`，重启 `lingshu.service`（门面目录在进程启动时用 `os.Root` 打开）。
 3. 核对 `/healthz`、`/`、`/login`、站点图标、`/storefront/` 新哈希资源和 `/console` 控制台主色/图标。
 4. 回滚：把 `current` 原子指回上一版本目录并重启服务；确认稳定前保留旧版本目录。旧库 `settings.site_branding` 不需要也不应修改。
 

@@ -2,7 +2,7 @@
 
 同一个灵枢（Lingshu）二进制内置默认灵枢门面；部署时可用 `LINGSHU_STOREFRONT_DIR` 挂载一份可信的外部静态门面。品牌来自部署环境变量，不写数据库、不在后台编辑。外部门面只接管公开页面与独立资源，控制台、API、协议入口和支付回调仍由内置程序提供。
 
-本文按真实请求与响应描述门面需要实现的行为，供 AI 开发者从零实现或审查一套外部门面。可复用验证模块在 `scripts/storefront/validate.mjs`。
+本文按真实请求与响应描述门面需要实现的行为，供 AI 开发者从零实现或审查一套外部门面。可直接复用的官方人机验证浏览器模块在 `scripts/storefront/captcha.js`。
 
 ## 1. 环境变量
 
@@ -44,6 +44,8 @@
 | `/favicon.ico`、`/favicon.svg`、`/apple-touch-icon.png`、`/favicon-16x16.png`、`/favicon-32x32.png`、`/favicon-48x48.png`、`/favicon-96x96.png`、`/favicon-192x192.png`、`/favicon-512x512.png` | 同名根文件 | 站点图标 |
 | `/storefront/*` | `storefront/*` | 独立 CSS、JS、图片、字体等资源 |
 
+站点图标按同名文件按需提供，不要求九个全部存在；请求缺失的图标返回 404。
+
 始终由内置程序提供、外部门面不能接管：
 
 - `/console` 及其子树（内置控制台 SPA）
@@ -53,6 +55,8 @@
 - `/v1/*`（模型网关 API）
 
 外部门面页面只接受 `GET` 和 `HEAD`；其他方法返回 `404`。未知路径、缺失页面、缺失图标、缺失 `/storefront/*` 资源、目录、符号链接和非法路径都返回 `404`，不回退到 SPA。
+
+外部门面挂载时，服务端在进入 `ServeMux` 前只拦截非网关路径中的点段、空段、反斜杠、控制字符和编码分隔符（`%2e`、`%2f`、`%5c`、`%00`）；清理后仍落在 `/api` 或 `/v1` 下的路径保持原 ServeMux 归一化行为，`/v1/v1/*` 仍由 `relay.CollapseDoubleV1` 合并。未设置 `LINGSHU_STOREFRONT_DIR` 时不套这层守卫，默认内置行为不变。
 
 内置路由（未设置 `LINGSHU_STOREFRONT_DIR`）保持原 SPA 行为：`/`、`/login`、`/register`、`/terms`、`/privacy`、`/console` 都返回内置 `index.html`，由 React Router 处理。服务端在返回内置 `index.html` 时替换 `<title>`、按 `LINGSHU_LOGO_URL` 替换图标链接，并注入：
 
@@ -130,6 +134,68 @@ Cache-Control: no-cache
 浏览器需要找一个十进制 `nonce`（长度不超过 20），使 `SHA-256(token + ":" + nonce)` 的二进制前 `difficulty` 位全部为 0。`difficulty` 为 0 时 `nonce` 可直接用 `"0"`。题目 5 分钟内有效，且每道题只能成功使用一次。
 
 建议按批并发计算（例如每批 500 个）避免阻塞页面；验证过程中按钮显示“正在进行人机验证…”。`/api/auth/challenge` 自身限流：每 IP 每分钟 30 次、突发 10 次，超限返回 `429` 和 `Retry-After`。
+
+#### 官方浏览器模块
+
+公开仓库的 `scripts/storefront/captcha.js` 是可直接复用的官方实现（无依赖、无需构建，内置控制台 `web/src/captcha.ts` 直接引用同一文件，两边只有这一份算法）。把它复制到门面的 `/storefront/` 下并按内容哈希命名，页面在 `common.js` 之前引入：
+
+```html
+<script src="/storefront/captcha.<12位内容哈希>.js" defer></script>
+<script src="/storefront/common.<12位内容哈希>.js" defer></script>
+```
+
+模块挂载为 `window.LingshuCaptcha`：
+
+| 方法 | 说明 |
+|---|---|
+| `solveCaptcha(options?)` | 请求 `/api/auth/challenge`、解题并返回 `{ captcha_token, captcha_nonce }` |
+| `solveChallenge(token, difficulty, options?)` | 只算工作量证明，返回十进制 `nonce` 字符串；`difficulty <= 0` 直接返回 `"0"` |
+| `fetchChallenge(options?)` | 只取题，返回 `{ token, difficulty }` |
+| `leadingZeroBits(buffer)` | 计算摘要二进制前缀连续 0 的位数 |
+
+`options` 支持 `challengeUrl`（默认 `/api/auth/challenge`）、`request`（自定义取题函数，例如复用页面的 `post` 与错误处理）、`fetch`（默认 `window.fetch`）、`batchSize`（默认 500）。直接用默认 `fetch` 取题时，非 2xx 会抛出带 `status`、`retryAfter`、`data` 的 `Error`，页面可以据此处理取题 `429`。
+
+```js
+// 发码示例：先解题，428 时重新取题只重试一次，429 按 Retry-After 倒计时。
+async function sendEmailCode(email) {
+  let proof = await LingshuCaptcha.solveCaptcha()
+  let resp = await fetch('/api/auth/email-code', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, ...proof }),
+  })
+  if (resp.status === 428) {
+    proof = await LingshuCaptcha.solveCaptcha()
+    resp = await fetch('/api/auth/email-code', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, ...proof }),
+    })
+  }
+  if (resp.status === 429) {
+    const seconds = Number(resp.headers.get('Retry-After')) || 60
+    // 按 seconds 倒计时禁用发送按钮，不要自动重试。
+  }
+  return resp
+}
+```
+
+需要复用页面自己的 `ApiError` 时，传入 `request`：
+
+```js
+const proof = await LingshuCaptcha.solveCaptcha({
+  request: (path, body) => post(path, body),
+})
+```
+
+#### 状态码区分（400 与 428）
+
+- **协议过期是 `400`**：`POST /api/auth/register` 的协议版本与当前版本不一致时返回 `400 {"error":"协议版本已更新，请重新阅读后同意"}`。客户端应重新拉取 `/api/auth/legal`、更新 `legal_version`、清空勾选并让用户重新阅读同意后再提交；不要把它当成人机验证，也不要自动重放注册请求。
+- **需要人机验证是 `428`**：登录返回 `428 {"error":"需要人机验证，请重试","captcha":true}`，发邮箱验证码返回 `428 {"error":"请完成人机验证后重试","captcha":true}`。题目过期、已被使用或未携带有效证明都表现为 `428`（没有单独的“验证码过期 400”）；客户端重新取题、解题并重试一次，仍失败就显示错误，不要循环。
+- **登录 `401` 带 `captcha:true`**：表示这次是用户名或密码错误，同时下一次登录前需要先解题；它不是 `428`，页面记住标记后在下一次提交前解题即可。
+- **`429`**：取题、登录锁定或发码限流，带 `Retry-After`（秒）；按秒数倒计时，不自动重试。
 
 ### 4.4 登录
 
@@ -247,17 +313,21 @@ Cache-Control: no-cache
 
 实现一套外部门面时，逐项核对：
 
-1. **首页 `/`**：读取 `/api/auth/registration` 决定是否显示注册按钮；读取 `/api/me`，已登录时主按钮指向 `/console`，未登录时指向 `/login`（有安全 `next` 时带上），网络错误显示可重试提示。
-2. **登录页 `/login`**：先 `/api/me` 判断是否跳过；`401` 显示表单；其他错误显示重试。提交时处理 `200`、`401`（含 `captcha`）、`428`（自动解题重试一次）、`429`（按 `Retry-After` 倒计时，不自动重试）、`403`、网络错误。登录成功后整页跳转安全 `next`。
-3. **注册页 `/register`**：先 `/api/me` 判断是否跳过；读取注册方式和协议；协议读取失败时阻止提交并可重试；按四种模式显示/提交字段；发码前 PoW；处理 `428` 重签、`429` 倒计时；提交时带协议版本；`201` 后整页跳转安全 `next`。
-4. **条款页 `/terms`、`/privacy`**：读取 `/api/auth/legal`，纯文本原样展示；空文档提示未发布；错误可重试。
-5. **控制台**：`/console` 仍由内置 SPA 提供；控制台主色从 `/api/site-config` 或注入的 `lingshu-site-config` 读取 `primary_color`，图标使用 `logo_url`；外部门面模式下退出、改密、会话失效、未登录进入 `/console` 都整页跳 `/login`。
-6. **网络失败**：`/api/me` 的网络错误和 `5xx` 不能按 `401` 处理；显示错误和重试入口。
-7. **资源**：所有 CSS/JS 在 `/storefront/` 下且文件名带内容哈希；HTML 不引用外站脚本/样式/字体/图片；不注册 Service Worker。
+1. **首页 `/`**：只保留一个主入口。读取 `/api/auth/registration` 决定注册入口与管理员提示，读取 `/api/me` 决定主入口：
+   - `/api/me` `200`：主入口显示“进入控制台”，指向安全 `next`（同源 `/console` 子树，保留查询和片段）；没有安全 `next` 时指向 `/console`；隐藏注册按钮和“联系课题组管理员开通账号”提示。
+   - `/api/me` `401`：主入口显示“登录问渠”，指向 `/login`（有安全 `next` 时带上 `?next=`）。注册开放时显示“创建账号”并隐藏“首次使用，请联系课题组管理员开通账号”提示；注册关闭时隐藏注册按钮并显示该提示。
+   - `/api/me` 网络错误或 `5xx`：显示“暂时无法确认登录状态”及具体错误和“重试”，不当作未登录，也不显示互相冲突的注册/管理员提示。
+2. **语言偏好**：首页提供中英文切换；所有公开页面读取并写回 `localStorage['lingshu.prefs']` 的 `language`（`zh` / `en`），保留同一 JSON 中的 `currency`、`theme` 等其他字段，并同步 `<html lang>`（`zh-CN` / `en`）。已登录时切换同步 `PUT /api/me/preferences`；偏好延续到登录、注册、条款、隐私页和内置控制台（控制台使用同一个 `lingshu.prefs` 键）。英文文案在桌面和移动端不得溢出或遮挡。
+3. **登录页 `/login`**：先 `/api/me` 判断是否跳过；`401` 显示表单；其他错误显示重试。提交时处理 `200`、`401`（含 `captcha`）、`428`（自动解题重试一次）、`429`（按 `Retry-After` 倒计时，不自动重试）、`403`、网络错误。登录成功后整页跳转安全 `next`。
+4. **注册页 `/register`**：先 `/api/me` 判断是否跳过；读取注册方式和协议；协议读取失败时阻止提交并可重试；按四种模式显示/提交字段；发码前 PoW；处理 `428` 重签、`429` 倒计时；提交时带协议版本；协议过期 `400` 后重新拉取协议并让用户重新勾选；`201` 后整页跳转安全 `next`。
+5. **条款页 `/terms`、`/privacy`**：读取 `/api/auth/legal`，纯文本原样展示；空文档提示未发布；错误可重试；沿用已保存的语言偏好。
+6. **控制台**：`/console` 仍由内置 SPA 提供；控制台主色从 `/api/site-config` 或注入的 `lingshu-site-config` 读取 `primary_color`，图标使用 `logo_url`；外部门面模式下退出、改密、会话失效、未登录进入 `/console` 都整页跳 `/login`。
+7. **网络失败**：`/api/me` 的网络错误和 `5xx` 不能按 `401` 处理；显示错误和重试入口。
+8. **资源**：所有 CSS/JS 在 `/storefront/` 下且文件名带内容哈希；HTML 不引用外站脚本/样式/字体/图片；不注册 Service Worker。
 
-## 7. 资源构建与清单
+## 7. 资源构建与缓存
 
-外部静态门面目录结构：
+运行时按请求路径直接映射文件，不要求固定的文件清单，也不要求提供 `manifest.json` 或全部九个图标。一个典型目录如下（图标和 `manifest.json` 按需提供）：
 
 ```text
 dist/
@@ -266,80 +336,48 @@ dist/
   register.html
   terms.html
   privacy.html
-  favicon.ico
   favicon.svg
-  apple-touch-icon.png
   favicon-16x16.png
   favicon-32x32.png
-  favicon-48x48.png
-  favicon-96x96.png
-  favicon-192x192.png
-  favicon-512x512.png
-  manifest.json
   storefront/
     styles.<12位sha256>.css
+    captcha.<12位sha256>.js
     common.<12位sha256>.js
+    landing.<12位sha256>.js
     login.<12位sha256>.js
     register.<12位sha256>.js
     legal.<12位sha256>.js
-    landing.<12位sha256>.js
     logo.svg
 ```
 
-构建要求：
+构建约定：
 
 - CSS/JS 文件名必须包含 8 位以上十六进制内容哈希（建议 12 位），且哈希是文件内容 SHA-256 的前缀；HTML 引用必须指向带哈希的文件名。这样已发布页面可以长期缓存，切版本时旧哈希仍可访问。
 - 图片、字体等非 CSS/JS 资源可以不带哈希（如 `/storefront/logo.svg`，Go 会返回 `no-cache`）；带哈希的图片同样会获得 immutable 缓存。
-- `manifest.json` 记录每个文件的哈希与大小：
-
-```json
-{
-  "schema": 1,
-  "site": {"name": "示例站点", "english_name": "Example", "primary_color": "#123456"},
-  "files": {
-    "index.html": {"sha256": "64 位小写十六进制", "size": 1234},
-    "storefront/styles.ef1dadfdfdbb.css": {"sha256": "...", "size": 5678}
-  }
-}
-```
-
+- 五个页面必须存在；站点图标只在实际请求且文件存在时返回，缺失返回 404。页面引用了不存在的图标或资源时，浏览器会拿到 404。
+- `manifest.json` 不是运行时协议的一部分，Go 不读取它。构建脚本可以自己生成清单用于记录版本和哈希，但部署和审查不能依赖它。
 - 目录内只放普通文件，不放符号链接、设备文件、FIFO 或 socket；路径不能含 `..`、`.`、空段、反斜杠、控制字符或 `%2e`/`%2f`/`%5c`/`%00`。
-- 页面只引用包内存在的资源；`/storefront/` 引用必须与包内路径一致。
+- 页面只引用包内存在的资源；`/storefront/` 引用必须与包内路径一致；HTML 遵守第 3 节 CSP（无内联脚本、无 `on*` 事件处理器、无外链资源）。
 
 ## 8. 可信包审查
 
-公开仓库提供可复用的验证模块 `scripts/storefront/validate.mjs`（仅使用 Node 22 内置模块）：
+公开仓库不再提供静态包验证器；运行时只负责 `os.Root` 文件隔离、CSP 和缓存头。构建方（例如问渠私有构建）可以保留自己的自检脚本，但公开规范不强制 `manifest.json`、九个图标或固定的资源命名。部署前按下面的清单核对产物：
+
+1. 目录内只有普通文件：没有符号链接、设备文件、FIFO、socket；路径不含 `..`、`.`、空段、反斜杠、控制字符或 `%2e`/`%2f`/`%5c`/`%00`。
+2. 五个页面齐全；HTML 引用的 `/storefront/` 资源都存在；CSS/JS 文件名中的哈希与文件内容 SHA-256 前缀一致。
+3. HTML 无内联 `<script>`、无 `on*` 事件处理器、无 `<base>`/`<object>`/`<embed>`、无外链脚本/样式/图片/字体、无外站 meta refresh；脚本只来自 `/storefront/`。
+4. 脚本无 `serviceWorker`、`importScripts`、`Worker`、`eval`/`new Function`、外链 `fetch`/`import`/`WebSocket`/`EventSource`/XHR；样式无 `@import`、外链 `url()`、`expression()`、`javascript:`；包内不存在 `sw.js`、`service-worker.js`、`workbox-*`。
+5. 包内没有凭据、内网地址、外部统计脚本或 Service Worker；页面文案、图标、主色与部署环境变量一致。
+
+可以用系统工具做基础核对：
 
 ```sh
-node scripts/storefront/validate.mjs /path/to/storefront-dist
-node scripts/storefront/validate.mjs /path/to/storefront-dist --json
+find /path/to/storefront-dist -type l -print        # 应为空
+find /path/to/storefront-dist ! -type f ! -type d -print
+sha256sum /path/to/storefront-dist/storefront/*.js /path/to/storefront-dist/storefront/*.css
 ```
 
-也可以作为模块导入：
-
-```js
-import { validateStorefront } from './scripts/storefront/validate.mjs'
-
-const result = validateStorefront('/path/to/storefront-dist')
-if (!result.ok) {
-  console.error(result.errors)
-}
-```
-
-`validateStorefront(rootDir, options)` 返回 `{ ok, root, manifest, files, totalBytes, errors, warnings }`；`options` 可覆盖 `requiredPages`、`requiredIcons`、`requireManifest`。默认要求五个页面、九个站点图标和 `manifest.json`。
-
-验证模块检查：
-
-1. 目录存在且只含普通文件，拒绝符号链接、目录伪装、非法路径与超量文件。
-2. `manifest.json` 的 `schema`、`site` 字段、每个文件的 `sha256` 与 `size` 和磁盘一致，且没有未列入清单的额外文件。
-3. 必需页面与图标齐全并列入清单。
-4. `/storefront/` 下 CSS/JS 文件名带内容哈希且与内容一致；所有带哈希的文件名都与内容一致。
-5. HTML 无内联脚本、无 `on*` 事件处理器、无 `<base>`/`<object>`/`<embed>`、无外链脚本/样式/图片/字体、无外站 meta refresh；脚本只来自 `/storefront/`；`/storefront/` 引用与包内文件一致；图标引用存在。
-6. 脚本无 `serviceWorker`、`importScripts`、`Worker`、`eval`/`new Function`、外链 `fetch`/`import`/`WebSocket`/`EventSource`/XHR。
-7. 样式无 `@import`、外链 `url()`、`expression()`、`javascript:`。
-8. 包内不存在 `sw.js`、`service-worker.js`、`workbox-*` 文件。
-
-审查流程：先跑验证模块；再人工核对 `manifest.json` 的来源与哈希、页面文案、图标与主色是否与部署变量一致；确认包内没有凭据、内网地址、外部统计脚本或 Service Worker。验证通过只说明包符合静态门面约束，部署前仍要核对 `LINGSHU_*` 环境变量与目标主机。
+审查通过只说明包符合静态门面约束；部署前仍要核对 `LINGSHU_*` 环境变量、门面目录权限和目标主机。
 
 ## 9. 原子切换、保留旧哈希与回滚
 
@@ -349,10 +387,10 @@ if (!result.ok) {
 
    ```sh
    node scripts/build.mjs --carry /opt/lingshu/storefront/current
-   node scripts/validate.mjs dist
    ```
 
-2. 复制到新的版本目录，例如 `/opt/lingshu/storefront/site-<manifest 哈希>`。目录内只放普通文件。
+   如果门面源码自带私有自检脚本，在这里一起运行（公开仓库不提供静态包验证器）。
+2. 复制到新的版本目录，例如 `/opt/lingshu/storefront/site-<构建哈希>`。目录内只放普通文件。
 3. 用临时符号链接加 `mv -Tf` 原子替换 `current`：
 
    ```sh
@@ -372,4 +410,8 @@ if (!result.ok) {
 - 前端 `npm --prefix web test`、`npm --prefix web run build`，并恢复 `web/dist/.gitkeep`。
 - 默认内置门面：`/`、`/login`、`/register`、`/terms`、`/privacy`、`/console`、`/assets`、`/healthz`、`/api/site-config` 正常，登录回跳、已登录跳过、退出与改密保持原体验。
 - 外部门面：上述公开页面/图标/资源返回正确内容与响应头；`/console` 仍为内置控制台；缺失资源、未知路径、目录、符号链接、穿越路径返回 404；未登录 `/console` 整页跳 `/login?next=...`；登录回跳保留查询与片段；非法 `next` 不跳出 `/console`；已登录访问 `/login`、`/register` 跳过；退出、改密、会话失效整页登录；`/api/me` 网络失败显示可重试错误；控制台主色与图标跟随部署配置。
+- 外部门面的首页：`/api/me` `200` 和 `401` 都只有一个主入口；已登录主入口指向安全 `next` 或 `/console`；注册开放时没有“联系管理员开通账号”提示；`/api/me` 失败时可重试。
+- 语言偏好：首页中英文切换写入 `lingshu.prefs` 并保留其他偏好字段，登录、注册、条款、隐私页和控制台延续同一语言；桌面和移动端英文布局无溢出。
+- 人机验证：内置控制台与外部静态门面共用 `scripts/storefront/captcha.js`；发码前解题，登录 `401 captcha:true` 记住下次解题，`428` 重新取题只重试一次，`429` 按 `Retry-After` 倒计时；协议过期 `400` 重新拉取协议并让用户重新勾选。
+- 路径守卫：外部门面模式下穿越路径、空段、点段和编码分隔符返回 404；`/api/*` 与 `/v1/*` 保持原 ServeMux 归一化行为（如 `/v1//messages` 重定向、`/v1/v1/*` 合并），默认内置模式不额外套路径守卫。
 - 数据库测试只使用独立可丢弃库；不访问生产、不修改线上数据。
