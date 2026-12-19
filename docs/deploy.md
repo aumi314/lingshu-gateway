@@ -2,7 +2,7 @@
 
 项目在本机 WSL 管理源码和构建，仓库为 `https://github.com/aumi314/lingshu-gateway`。目前运行两套实例，**共用同一份官方二进制**（通过部署环境变量和 `LINGSHU_STOREFRONT_DIR` 区分门面与品牌）：
 - **DMIT 商业版**：部署在个人 DMIT 洛杉矶服务器（`45.59.185.30`），线上入口 `https://gateway.piqode.com`，默认 API Base URL `https://gateway.piqode.com/v1`，由 `lingshu-deploy.timer` 自动拉取 `main-latest` 发布。
-- **UM580D 团队版（问渠 Wenqu）**：部署在课题组实体机 `um580d`（本地 PostgreSQL 18 + Nginx + 千兆校园网有线 `eno1`），线上入口 `https://lingshu.focuskeeper.cn`（经已备案的腾讯云 `42.192.106.29` 隧道反代；未备案域名 `lingshu.piqode.com` 走腾讯云 443 会触发 ICP 拦截），当前从 `main-latest` 手动同步官方二进制（暂未接自动拉取）；公开页面由仓库外的独立静态门面挂载提供。
+- **UM580D 团队版（问渠 Wenqu）**：部署在课题组实体机 `um580d`（本地 PostgreSQL 18 + Nginx + 千兆校园网有线 `eno1`），线上入口 `https://wenqu.focuskeeper.cn`（经已备案的腾讯云 `42.192.106.29` 隧道反代；旧入口 `lingshu.focuskeeper.cn` 保留兼容），当前从 `main-latest` 手动同步官方二进制（暂未接自动拉取）；公开页面由仓库外的独立静态门面挂载提供。
 
 ## 当前运行基线
 
