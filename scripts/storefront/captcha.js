@@ -15,11 +15,11 @@
  * 内置控制台 web/src/captcha.ts 直接引用本文件，两边共用同一份算法实现。
  */
 (function (root, factory) {
+  var api = factory(root)
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory(root)
-  } else {
-    root.LingshuCaptcha = factory(root)
+    module.exports = api
   }
+  root.LingshuCaptcha = api
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict'
 

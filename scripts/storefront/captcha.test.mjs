@@ -5,6 +5,10 @@ import captcha from './captcha.js'
 
 const { leadingZeroBits, solveChallenge, solveCaptcha } = captcha
 
+test('exposes the browser global alongside the module export', () => {
+  assert.equal(globalThis.LingshuCaptcha, captcha)
+})
+
 function sha256(text) {
   return crypto.createHash('sha256').update(text).digest()
 }
