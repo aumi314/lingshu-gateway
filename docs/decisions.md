@@ -610,7 +610,7 @@
 - `GET /api/site-config` 只返回展示必要字段 `site_name`、`site_english_name`、`primary_color`、`logo_url`（`Cache-Control: no-cache`）；服务端返回内置 `index.html` 时替换 `<title>`、按需替换图标链接，并注入 `lingshu-site-config` 与 `lingshu-runtime` JSON（转义 `<` 等，防闭合注入），避免首屏闪烁。`LINGSHU_LOGO_URL` 为空时内置门面继续使用内置灵枢标志。
 - 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标（`favicon.ico`、`favicon.svg`、`apple-touch-icon.png`、`favicon-16x16.png`、`favicon-32x32.png`、`favicon-48x48.png`、`favicon-96x96.png`、`favicon-192x192.png`、`favicon-512x512.png`）和 `/storefront/*` 独立资源；`/console` 子树、`/assets`、健康检查、API、协议和支付回调仍由内置程序提供。静态文件经 `os.Root` 隔离只读普通文件，拒绝穿越、目录和符号链接；缺资源与未知路径返回 404。外部门面 HTML 带 CSP，限制外链脚本并禁止 Service Worker。
 - 外部门面模式下，退出、改密、会话失效和未登录进入 `/console` 都走整页 `/login`；回跳参数 `next` 只接受同源 `/console` 子树（含 `/console` 本身）并保留查询与片段（如 `/console/wallet?order=...`），拒绝其他源、协议相对、反斜杠、点段和非 `/console` 路径。已登录访问 `/login`、`/register` 直接跳过；`/api/me` 401 视为未登录，网络错误或 5xx 保留错误状态并允许重试，不当作未登录跳转。默认内置路由保持原有 SPA 登录回跳行为，并同样做安全校验。
-- 问渠等独立视觉门面放在公开仓库外（本机 `~/worktrees/lingshu-wenqu-private-b17fa95`），源码可重建、产物为独立静态包；公开仓库只保留默认灵枢门面和通用门面规范 `docs/storefront.md` 与可复用验证模块。
+- 独立视觉门面放在公开仓库外单独交付，源码可重建、产物为独立静态包；公开仓库只保留默认灵枢门面和通用门面规范 `docs/storefront.md` 与可复用验证模块。
 
 ---
 

@@ -911,6 +911,14 @@ DMIT 模型 ID 1 `deepseek-v4.1-flash` 在保留周末谷价的基础上补齐 U
 - 短基准随递推会话补测，仍按各题独立作答。GPT 去掉 1 道旧题、补 5 次短基准；Claude 去掉 2 道旧题、补 2 次短基准。
 - 离线验收：Go 构建、全仓 `go vet`、probe 单测和无监听 relay 单测通过。API 用例交 Claude 跑：`go test ./internal/api -run '^TestProbe' -count=1`，含两协议真实出站角色、额度停机、预检全空、旧项移除和 `Retry-After: 0`。本阶段未运行 Postgres、Docker、本地监听或浏览器。
 
+## 2026-12-19 · 站点门面与部署品牌
+
+- 同一个二进制内置默认灵枢门面，部署时可用 `LINGSHU_STOREFRONT_DIR` 挂载可信外部静态门面。站点名、英文名、邮件发件名、控制台主色和同源图标改由部署环境变量配置；后台站点品牌卡和 `PUT /api/admin/settings` 的 `branding` 写入已删除，旧库 `settings.site_branding` 原样保留且程序不读不写。`GET /api/site-config` 只返回 `site_name`、`site_english_name`、`primary_color`、`logo_url`。
+- 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标和 `/storefront/*`；`/console` 子树、`/assets`、`/healthz`、API、模型协议和支付回调仍由内置程序提供。门面文件经 `os.Root` 只读打开，拒绝穿越、符号链接、目录和非普通文件，缺资源与未知路径返回 404。外部门面模式下退出、改密、会话失效和未登录进入控制台走整页 `/login`，安全回跳只允许同源 `/console` 子树并保留查询与片段。
+- 标题、侧栏、控制台明暗主题主色与交互态、图标、邮件主题/正文/发件名和支付商品名都读取部署配置；公开仓库保留通用规范 `docs/storefront.md` 与可复用验证模块 `scripts/storefront/validate.mjs`，独立视觉门面的源码和静态包在仓库外单独交付。
+- 本地验收：`gofmt`、`go vet ./...`、`go build ./...`、全量 `go test -p 1 ./... -count=1`（独立可丢弃库 `lingshu_storefront_test`）通过；Node 22 下 `npm --prefix web test`（8 项）与 `npm --prefix web run build` 通过并恢复 `web/dist/.gitkeep`。外部门面构建与验证通过，负向用例覆盖缺 `manifest.site`、符号链接、外链脚本、Service Worker、内联样式 `@import` 和外链资源。
+- 真实 Go 服务 + Playwright 验收通过：默认内置门面与外部视觉门面的 HTTP 与浏览器流程，覆盖站点配置、标题、图标、CSP、资源缓存与 404/穿越、登录回跳（含 `/console/wallet?order=...` 的查询和片段）、非法 `next`、已登录跳过、退出、改密、会话过期、`/api/me` 网络与 5xx 重试、四种注册模式与协议、401 captcha、428 重签、429 `Retry-After` 倒计时、控制台浅色/深色主色与悬停态。使用独立可丢弃库 `lingshu_storefront_e2e_default`、`lingshu_storefront_e2e_wenqu`，报告与截图保存在 `/tmp/lingshu-storefront-e2e-artifacts/`。无阻塞项。
+
 ## 被取代的站点品牌决策原文（2026-12-13，2026-12-19 移出 decisions）
 
 ### 站点品牌与外观主题（2026-12-13 确认）
