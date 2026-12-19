@@ -62,10 +62,10 @@
 
 ```html
 <script id="lingshu-site-config" type="application/json">{...}</script>
-<script id="lingshu-runtime" type="application/json">{"external_storefront":true}</script>
+<script id="lingshu-runtime" type="application/json">{"external_storefront":false}</script>
 ```
 
-JSON 中的 `<`、`>`、`&`、U+2028、U+2029 会被转义，防止闭合脚本标签。外部静态门面不需要注入这两个标签，但可以自行读取 `/api/site-config`。
+JSON 中的 `<`、`>`、`&`、U+2028、U+2029 会被转义，防止闭合脚本标签。挂载外部门面时，内置控制台 `/console` 的 `index.html` 仍由服务端注入同样两个标签，其中 `external_storefront` 为 `true`，控制台据此把退出、改密、会话失效和未登录访问 `/console` 改为整页跳转外部门面 `/login`；外部静态门面自己的页面不需要注入这两个标签，但可以自行读取 `/api/site-config`。
 
 ## 3. 静态资源与响应头
 
