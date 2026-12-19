@@ -603,12 +603,14 @@
 - 发布前备份单独命名 `lingshu-deploy-<时间>-<提交>.dump`、单独保留最近 10 份，不占每日备份的 14 份名额。
 - 手动发布流程保留作为备用。
 
-### 站点品牌与外观主题（2026-12-13 确认）
+### 站点门面与部署品牌（2026-12-19 确认，取代 2026-12-13「站点品牌与外观主题」）
 
-- 商业版（DMIT 灵枢）与高校团队版（UM 问渠）共用同一官方二进制，不再为换品牌维护本地补丁分支，也不在后端加外挂前端目录（避免前后端版本失配；如未来需要完全独立的前端，在 Nginx/Caddy 层托管静态文件并反代 `/api/`、`/v1/`）。
-- 品牌与外观配置统一存入数据库 `settings.site_branding`（JSON），包含中英文站点名、邮件发件名、外观预设（`default` 默认暗色 / `academic-split` 深青绿学术左右分栏）、标志样式（`lingshu` / `wenqu`）及登录页纯文本展示项；严禁自定义 HTML/CSS/JS，不另建复杂图片上传系统。
-- 公开接口 `GET /api/site-config` 仅返回白名单品牌字段（`Cache-Control: no-cache`）；服务端返回 `index.html` 时同步替换 `<title>`、`theme-color` 并注入 `<script id="lingshu-site-config" type="application/json">`（转义 `<` 防闭合注入，兼容严格 CSP），避免打开定制站点时首屏闪现默认品牌。
-- 两套登录页外观共用同一份 `Login` 表单和认证逻辑，保留原有欢迎首页 `/` 与中英文切换；邮件发件名、验证码邮件与支付描述统一读取品牌配置。
+- 同一个官方二进制内置默认灵枢门面；部署时可用 `LINGSHU_STOREFRONT_DIR` 挂载可信的自定义静态门面，不再把品牌写进数据库或后台。旧库 `settings.site_branding` 原样保留，程序不读不写；后台删除品牌卡和 `PUT /api/admin/settings` 的 `branding` 字段，接口收到 `branding` 返回 400。
+- 品牌只从部署环境读取：`LINGSHU_SITE_NAME`（默认 灵枢）、`LINGSHU_SITE_ENGLISH_NAME`（默认 Lingshu）、`LINGSHU_MAIL_FROM_NAME`（留空依次回退英文名、站点名）、`LINGSHU_PRIMARY_COLOR`（默认 `#4d6bfe`，只接受 `#rrggbb`）、`LINGSHU_LOGO_URL`（同源根路径，禁止外链、协议相对路径和穿越）、`LINGSHU_STOREFRONT_DIR`。标题、侧栏、控制台明暗主题主色及交互态、邮件正文/主题/发件名、支付商品名都读取这套配置；默认值保持灵枢原体验。
+- `GET /api/site-config` 只返回展示必要字段 `site_name`、`site_english_name`、`primary_color`、`logo_url`（`Cache-Control: no-cache`）；服务端返回内置 `index.html` 时替换 `<title>`、按需替换图标链接，并注入 `lingshu-site-config` 与 `lingshu-runtime` JSON（转义 `<` 等，防闭合注入），避免首屏闪烁。`LINGSHU_LOGO_URL` 为空时内置门面继续使用内置灵枢标志。
+- 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标（`favicon.ico`、`favicon.svg`、`apple-touch-icon.png`、`favicon-16x16.png`、`favicon-32x32.png`、`favicon-48x48.png`、`favicon-96x96.png`、`favicon-192x192.png`、`favicon-512x512.png`）和 `/storefront/*` 独立资源；`/console` 子树、`/assets`、健康检查、API、协议和支付回调仍由内置程序提供。静态文件经 `os.Root` 隔离只读普通文件，拒绝穿越、目录和符号链接；缺资源与未知路径返回 404。外部门面 HTML 带 CSP，限制外链脚本并禁止 Service Worker。
+- 外部门面模式下，退出、改密、会话失效和未登录进入 `/console` 都走整页 `/login`；回跳参数 `next` 只接受同源 `/console` 子树（含 `/console` 本身）并保留查询与片段（如 `/console/wallet?order=...`），拒绝其他源、协议相对、反斜杠、点段和非 `/console` 路径。已登录访问 `/login`、`/register` 直接跳过；`/api/me` 401 视为未登录，网络错误或 5xx 保留错误状态并允许重试，不当作未登录跳转。默认内置路由保持原有 SPA 登录回跳行为，并同样做安全校验。
+- 问渠等独立视觉门面放在公开仓库外（本机 `~/worktrees/lingshu-wenqu-private-b17fa95`），源码可重建、产物为独立静态包；公开仓库只保留默认灵枢门面和通用门面规范 `docs/storefront.md` 与可复用验证模块。
 
 ---
 

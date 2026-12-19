@@ -910,3 +910,12 @@ DMIT 模型 ID 1 `deepseek-v4.1-flash` 在保留周末谷价的基础上补齐 U
 - 质量规则升至 `quality-v3.2`，报告格式仍是 v3。可请求性和混池放在能力块开头；指令题换成随机暗号冲突和结尾标记对照。旧规则的指定词、结构化输出、PDF 和尖括号原样输出结果仍可在旧报告读取。
 - 短基准随递推会话补测，仍按各题独立作答。GPT 去掉 1 道旧题、补 5 次短基准；Claude 去掉 2 道旧题、补 2 次短基准。
 - 离线验收：Go 构建、全仓 `go vet`、probe 单测和无监听 relay 单测通过。API 用例交 Claude 跑：`go test ./internal/api -run '^TestProbe' -count=1`，含两协议真实出站角色、额度停机、预检全空、旧项移除和 `Retry-After: 0`。本阶段未运行 Postgres、Docker、本地监听或浏览器。
+
+## 被取代的站点品牌决策原文（2026-12-13，2026-12-19 移出 decisions）
+
+### 站点品牌与外观主题（2026-12-13 确认）
+
+- 商业版（DMIT 灵枢）与高校团队版（UM 问渠）共用同一官方二进制，不再为换品牌维护本地补丁分支，也不在后端加外挂前端目录（避免前后端版本失配；如未来需要完全独立的前端，在 Nginx/Caddy 层托管静态文件并反代 `/api/`、`/v1/`）。
+- 品牌与外观配置统一存入数据库 `settings.site_branding`（JSON），包含中英文站点名、邮件发件名、外观预设（`default` 默认暗色 / `academic-split` 深青绿学术左右分栏）、标志样式（`lingshu` / `wenqu`）及登录页纯文本展示项；严禁自定义 HTML/CSS/JS，不另建复杂图片上传系统。
+- 公开接口 `GET /api/site-config` 仅返回白名单品牌字段（`Cache-Control: no-cache`）；服务端返回 `index.html` 时同步替换 `<title>`、`theme-color` 并注入 `<script id="lingshu-site-config" type="application/json">`（转义 `<` 防闭合注入，兼容严格 CSP），避免打开定制站点时首屏闪现默认品牌。
+- 两套登录页外观共用同一份 `Login` 表单和认证逻辑，保留原有欢迎首页 `/` 与中英文切换；邮件发件名、验证码邮件与支付描述统一读取品牌配置。
