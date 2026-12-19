@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 
 	"github.com/aumi314/lingshu/internal/config"
+	"github.com/aumi314/lingshu/internal/relay"
 )
 
 func testWeb() fstest.MapFS {
@@ -105,12 +106,20 @@ func TestGuardPaths(t *testing.T) {
 		w.Write([]byte("ok:" + r.URL.Path))
 	})
 	h := GuardPaths(mux)
-	allowed := []string{"/", "/console", "/console/wallet?order=1#frag", "/console/", "/api/me", "/storefront/app.1a2b3c4d5e.js", "/v1/messages"}
+	allowed := []string{"/", "/console", "/console/wallet?order=1#frag", "/console/", "/api/me", "/storefront/app.1a2b3c4d5e.js", "/v1/messages", "/v1/v1/messages"}
 	for _, p := range allowed {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://example.test"+p, nil))
 		if rec.Code != http.StatusOK {
 			t.Errorf("%s rejected: %d %q", p, rec.Code, rec.Body.String())
+		}
+	}
+	// 原网关和接口路径保留 ServeMux 的归一化重定向，不再被门面守卫拦成 404。
+	for _, p := range []string{"/v1//messages", "/v1/./messages", "/api//me", "//v1/messages"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://example.test"+p, nil))
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Errorf("%s should keep ServeMux redirect, got %d %q", p, rec.Code, rec.Body.String())
 		}
 	}
 	rejected := []string{
@@ -125,6 +134,7 @@ func TestGuardPaths(t *testing.T) {
 		"/console/..%2fadmin",
 		"/api/../secret",
 		"/api/%2e%2e/secret",
+		"/v1/../secret",
 	}
 	for _, p := range rejected {
 		rec := httptest.NewRecorder()
@@ -132,6 +142,26 @@ func TestGuardPaths(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s should be 404, got %d %q", p, rec.Code, rec.Body.String())
 		}
+	}
+
+	// 与真实服务相同的组合：先合并 /v1/v1，再交给 ServeMux；门面守卫不能破坏网关归一化。
+	relayMux := http.NewServeMux()
+	relayMux.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("messages")) })
+	combined := GuardPaths(relay.CollapseDoubleV1(relayMux))
+	rec := httptest.NewRecorder()
+	combined.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://example.test/v1/v1/messages", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "messages" {
+		t.Fatalf("POST /v1/v1/messages = %d %q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	combined.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://example.test/v1//messages", nil))
+	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/v1/messages" {
+		t.Fatalf("POST /v1//messages = %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = httptest.NewRecorder()
+	combined.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://example.test/storefront/../index.html", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("storefront traversal = %d", rec.Code)
 	}
 }
 
