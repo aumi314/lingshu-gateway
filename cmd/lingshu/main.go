@@ -174,7 +174,7 @@ func serve() error {
 	srv := &http.Server{Handler: api.GuardPaths(relay.CollapseDoubleV1(mux)), ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
-	slog.Info("灵枢已启动", "listen", cfg.Listen, "site", cfg.Site.Name, "external_storefront", storefront != nil)
+	slog.Info(cfg.Site.Name+"已启动", "listen", cfg.Listen, "site", cfg.Site.Name, "external_storefront", storefront != nil)
 
 	select {
 	case err := <-errCh:

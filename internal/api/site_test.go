@@ -15,10 +15,10 @@ import (
 )
 
 func TestSiteConfigSettingsAndLegacyBranding(t *testing.T) {
-	site := config.Site{Name: "问渠", EnglishName: "Wenqu", MailFromName: "问渠教务", PrimaryColor: "#185f63", LogoURL: "/storefront/logo.svg"}
+	site := config.Site{Name: "示例站", EnglishName: "Example", MailFromName: "示例邮件", PrimaryColor: "#123456", LogoURL: "/storefront/logo.svg"}
 	e := newEnvWith(t, func(s *Server) { s.Site = site })
 	ctx := context.Background()
-	const legacy = `{"site_name":"旧品牌","preset":"academic-split"}`
+	const legacy = `{"site_name":"旧品牌","preset":"legacy"}`
 	if _, err := e.store.Pool.Exec(ctx, `INSERT INTO settings(key,value) VALUES('site_branding',$1)`, legacy); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestSiteConfigSettingsAndLegacyBranding(t *testing.T) {
 	if err := json.Unmarshal(raw, &public); err != nil {
 		t.Fatal(err)
 	}
-	if len(public) != 4 || public["site_name"] != "问渠" || public["site_english_name"] != "Wenqu" || public["primary_color"] != "#185f63" || public["logo_url"] != "/storefront/logo.svg" {
+	if len(public) != 4 || public["site_name"] != "示例站" || public["site_english_name"] != "Example" || public["primary_color"] != "#123456" || public["logo_url"] != "/storefront/logo.svg" {
 		t.Fatalf("public site config = %v", public)
 	}
 
@@ -70,13 +70,13 @@ func TestSiteConfigSettingsAndLegacyBranding(t *testing.T) {
 	}
 	page, _ := io.ReadAll(pageResp.Body)
 	pageResp.Body.Close()
-	if pageResp.StatusCode != 200 || !strings.Contains(string(page), "<title>问渠 Wenqu</title>") || !strings.Contains(string(page), `"site_name":"问渠"`) || !strings.Contains(string(page), `href="/storefront/logo.svg"`) {
+	if pageResp.StatusCode != 200 || !strings.Contains(string(page), "<title>示例站 Example</title>") || !strings.Contains(string(page), `"site_name":"示例站"`) || !strings.Contains(string(page), `href="/storefront/logo.svg"`) {
 		t.Fatalf("console page not branded: %d %s", pageResp.StatusCode, page)
 	}
 }
 
 func TestMailAndPaymentUseSiteBranding(t *testing.T) {
-	site := config.Site{Name: "问渠", EnglishName: "Wenqu", MailFromName: "问渠教务", PrimaryColor: "#185f63"}
+	site := config.Site{Name: "示例站", EnglishName: "Example", MailFromName: "示例邮件", PrimaryColor: "#123456"}
 	e := newEnvWith(t, func(s *Server) { s.Site = site })
 	ctx := context.Background()
 	_, _ = setupMail(t, e)
@@ -111,7 +111,7 @@ func TestMailAndPaymentUseSiteBranding(t *testing.T) {
 	if code, body := admin.do("POST", "/api/admin/mail-accounts/"+strconv.FormatInt(account.ID, 10)+"/test", map[string]string{"recipient": "receiver@example.com"}, nil); code != 200 {
 		t.Fatalf("test mail = %d %s", code, body)
 	}
-	if captured.From != "问渠教务" || !strings.Contains(captured.Subject, "问渠教务") || !strings.Contains(captured.Body, "问渠教务") {
+	if captured.From != "示例邮件" || !strings.Contains(captured.Subject, "示例邮件") || !strings.Contains(captured.Body, "示例邮件") {
 		t.Fatalf("test mail branding = %+v", captured)
 	}
 
@@ -122,7 +122,7 @@ func TestMailAndPaymentUseSiteBranding(t *testing.T) {
 	if code, body := anon.do("POST", "/api/auth/email-code", map[string]string{"email": "person@example.com", "captcha_token": challenge, "captcha_nonce": solve(challenge)}, nil); code != 200 {
 		t.Fatalf("email-code = %d %s", code, body)
 	}
-	if captured.Subject != "问渠 注册验证码" || !strings.Contains(captured.Body, "你的 问渠 注册验证码是") {
+	if captured.Subject != "示例站 注册验证码" || !strings.Contains(captured.Body, "你的 示例站 注册验证码是") {
 		t.Fatalf("verification mail branding = %+v", captured)
 	}
 
@@ -139,7 +139,7 @@ func TestMailAndPaymentUseSiteBranding(t *testing.T) {
 	if code, body := bob.do("POST", "/api/me/topups/"+order.ID+"/checkout", nil, &action); code != 200 {
 		t.Fatalf("checkout = %d %s", code, body)
 	}
-	if action.Fields["name"] != "问渠教务 API 钱包充值" {
+	if action.Fields["name"] != "示例邮件 API 钱包充值" {
 		t.Fatalf("payment product name = %q", action.Fields["name"])
 	}
 }

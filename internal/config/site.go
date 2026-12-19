@@ -93,9 +93,18 @@ func validateLogoURL(raw string) (string, error) {
 			return "", errors.New("LINGSHU_LOGO_URL 不能包含控制字符、空白或反斜杠")
 		}
 	}
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
+		return "", errors.New("LINGSHU_LOGO_URL 不能包含编码分隔符")
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.IsAbs() || u.Host != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path == "" {
 		return "", errors.New("LINGSHU_LOGO_URL 必须是同源根路径")
+	}
+	for _, r := range u.Path {
+		if unicode.IsControl(r) || r == '\\' || unicode.IsSpace(r) {
+			return "", errors.New("LINGSHU_LOGO_URL 不能包含控制字符、空白或反斜杠")
+		}
 	}
 	for _, seg := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
 		if seg == "" || seg == "." || seg == ".." {

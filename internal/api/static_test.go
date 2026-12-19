@@ -23,7 +23,7 @@ func testWeb() fstest.MapFS {
 }
 
 func TestStaticSiteInjection(t *testing.T) {
-	site := config.Site{Name: "问渠", EnglishName: "Wenqu", MailFromName: "问渠教务", PrimaryColor: "#185F63", LogoURL: "/storefront/logo.svg"}
+	site := config.Site{Name: "示例站", EnglishName: "Example", MailFromName: "示例邮件", PrimaryColor: "#12AB34", LogoURL: "/storefront/logo.svg"}
 	h := Static(testWeb(), site, false)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/console", nil))
@@ -31,7 +31,7 @@ func TestStaticSiteInjection(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "<title>问渠 Wenqu</title>") {
+	if !strings.Contains(body, "<title>示例站 Example</title>") {
 		t.Fatalf("title not injected: %s", body)
 	}
 	if got := strings.Count(body, `href="/storefront/logo.svg"`); got != 2 {
@@ -51,7 +51,7 @@ func TestStaticSiteInjection(t *testing.T) {
 	if err := json.Unmarshal([]byte(m[1]), &public); err != nil {
 		t.Fatal(err)
 	}
-	if len(public) != 4 || public["site_name"] != "问渠" || public["site_english_name"] != "Wenqu" || public["primary_color"] != "#185f63" || public["logo_url"] != "/storefront/logo.svg" {
+	if len(public) != 4 || public["site_name"] != "示例站" || public["site_english_name"] != "Example" || public["primary_color"] != "#12ab34" || public["logo_url"] != "/storefront/logo.svg" {
 		t.Fatalf("public config = %v", public)
 	}
 	if !strings.Contains(body, `<script id="lingshu-runtime" type="application/json">{"external_storefront":false}</script>`) {
@@ -149,7 +149,7 @@ func TestStorefrontRoutesAndIsolation(t *testing.T) {
 		"privacy.html":  "page:privacy",
 	}
 	for name, marker := range pages {
-		content := `<!doctype html><html><head><title>问渠 Wenqu</title></head><body>` + marker + `</body></html>`
+		content := `<!doctype html><html><head><title>示例站 Example</title></head><body>` + marker + `</body></html>`
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestStorefrontRoutesAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer storefront.Close()
-	site := config.Site{Name: "问渠", EnglishName: "Wenqu", PrimaryColor: "#185f63", LogoURL: "/storefront/logo.svg"}
+	site := config.Site{Name: "示例站", EnglishName: "Example", PrimaryColor: "#123456", LogoURL: "/storefront/logo.svg"}
 	builtin := Static(testWeb(), site, true)
 	mux := http.NewServeMux()
 	mux.Handle("/", storefront.Handler(builtin))
@@ -248,7 +248,7 @@ func TestStorefrontRoutesAndIsolation(t *testing.T) {
 	}
 
 	resp, body = get("/console/wallet?order=abc")
-	if resp.StatusCode != 200 || !strings.Contains(body, "<title>问渠 Wenqu</title>") || !strings.Contains(body, `"external_storefront":true`) || !strings.Contains(body, "<body>console</body>") {
+	if resp.StatusCode != 200 || !strings.Contains(body, "<title>示例站 Example</title>") || !strings.Contains(body, `"external_storefront":true`) || !strings.Contains(body, "<body>console</body>") {
 		t.Fatalf("console = %d %q", resp.StatusCode, body)
 	}
 	resp, _ = get("/assets/app.js")
@@ -258,6 +258,10 @@ func TestStorefrontRoutesAndIsolation(t *testing.T) {
 	resp, _ = get("/assets/missing.js")
 	if resp.StatusCode != 404 {
 		t.Fatalf("missing built-in asset = %d", resp.StatusCode)
+	}
+	resp, body = get("/assets")
+	if resp.StatusCode != 200 || !strings.Contains(body, "<body>console</body>") {
+		t.Fatalf("exact /assets should use built-in page: %d %q", resp.StatusCode, body)
 	}
 
 	for _, path := range []string{

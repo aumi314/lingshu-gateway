@@ -19,8 +19,10 @@ function normalizeLogoURL(raw: unknown): string {
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return ''
   if (/[\x00-\x1f\x7f\s]/.test(value)) return ''
-  const pathPart = value.split(/[?#]/, 1)[0]
-  if (pathPart.split('/').some((seg) => seg === '.' || seg === '..')) return ''
+  if (/[?#]/.test(value)) return ''
+  const lower = value.toLowerCase()
+  if (lower.includes('%2e') || lower.includes('%2f') || lower.includes('%5c') || lower.includes('%00')) return ''
+  if (value.slice(1).split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) return ''
   return value
 }
 

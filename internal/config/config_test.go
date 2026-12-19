@@ -37,24 +37,24 @@ func TestSiteDefaultsAndEnv(t *testing.T) {
 		t.Fatalf("default effective names = %q / %q / %q", c.Site.DisplayTitle(), c.Site.EffectiveMailFrom(), c.Site.EffectiveDisplayName())
 	}
 
-	t.Setenv("LINGSHU_SITE_NAME", "问渠")
-	t.Setenv("LINGSHU_SITE_ENGLISH_NAME", "Wenqu")
-	t.Setenv("LINGSHU_MAIL_FROM_NAME", "问渠教务")
-	t.Setenv("LINGSHU_PRIMARY_COLOR", "#185F63")
+	t.Setenv("LINGSHU_SITE_NAME", "示例站")
+	t.Setenv("LINGSHU_SITE_ENGLISH_NAME", "Example")
+	t.Setenv("LINGSHU_MAIL_FROM_NAME", "示例邮件")
+	t.Setenv("LINGSHU_PRIMARY_COLOR", "#12AB34")
 	t.Setenv("LINGSHU_LOGO_URL", "/storefront/logo.svg")
 	t.Setenv("LINGSHU_STOREFRONT_DIR", "/srv/lingshu/storefront")
 	c, err = Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Site.Name != "问渠" || c.Site.EnglishName != "Wenqu" || c.Site.MailFromName != "问渠教务" || c.Site.PrimaryColor != "#185f63" || c.Site.LogoURL != "/storefront/logo.svg" || c.StorefrontDir != "/srv/lingshu/storefront" {
+	if c.Site.Name != "示例站" || c.Site.EnglishName != "Example" || c.Site.MailFromName != "示例邮件" || c.Site.PrimaryColor != "#12ab34" || c.Site.LogoURL != "/storefront/logo.svg" || c.StorefrontDir != "/srv/lingshu/storefront" {
 		t.Fatalf("env site = %+v, storefront=%q", c.Site, c.StorefrontDir)
 	}
-	if c.Site.DisplayTitle() != "问渠 Wenqu" || c.Site.EffectiveMailFrom() != "问渠教务" || c.Site.EffectiveDisplayName() != "问渠" {
+	if c.Site.DisplayTitle() != "示例站 Example" || c.Site.EffectiveMailFrom() != "示例邮件" || c.Site.EffectiveDisplayName() != "示例站" {
 		t.Fatalf("custom effective names = %q / %q / %q", c.Site.DisplayTitle(), c.Site.EffectiveMailFrom(), c.Site.EffectiveDisplayName())
 	}
 	pub := c.Site.Public()
-	if pub.SiteName != "问渠" || pub.SiteEnglishName != "Wenqu" || pub.PrimaryColor != "#185f63" || pub.LogoURL != "/storefront/logo.svg" {
+	if pub.SiteName != "示例站" || pub.SiteEnglishName != "Example" || pub.PrimaryColor != "#12ab34" || pub.LogoURL != "/storefront/logo.svg" {
 		t.Fatalf("public = %+v", pub)
 	}
 }
@@ -66,6 +66,11 @@ func TestSiteValidation(t *testing.T) {
 		{LogoURL: "https://example.com/logo.svg"},
 		{LogoURL: "//example.com/logo.svg"},
 		{LogoURL: "/storefront/../secret.svg"},
+		{LogoURL: "/storefront/%2e%2e/secret.svg"},
+		{LogoURL: "/storefront/%2fsecret.svg"},
+		{LogoURL: "/storefront/%5csecret.svg"},
+		{LogoURL: "/storefront/logo%00.svg"},
+		{LogoURL: "/storefront/logo file.svg"},
 		{LogoURL: "/storefront/logo.svg?x=1#frag"},
 		{LogoURL: "/storefront\\logo.svg"},
 		{Name: "bad\nname"},

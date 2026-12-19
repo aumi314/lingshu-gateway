@@ -58,7 +58,7 @@ func (s *Storefront) Close() error {
 func (s *Storefront) Handler(builtin http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if p == "/console" || strings.HasPrefix(p, "/console/") || strings.HasPrefix(p, "/assets/") {
+		if p == "/console" || strings.HasPrefix(p, "/console/") || p == "/assets" || strings.HasPrefix(p, "/assets/") {
 			builtin.ServeHTTP(w, r)
 			return
 		}
@@ -89,6 +89,10 @@ func (s *Storefront) Handler(builtin http.Handler) http.Handler {
 
 func validStorefrontPath(rel string) bool {
 	if rel == "" || strings.HasPrefix(rel, "/") {
+		return false
+	}
+	lower := strings.ToLower(rel)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
 		return false
 	}
 	for _, seg := range strings.Split(rel, "/") {

@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { Alert, App as AntApp, Button, ConfigProvider, Spin, theme } from 'antd'
+import type { MappingAlgorithm } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import dayjs from 'dayjs'
@@ -29,6 +30,11 @@ import System from './pages/admin/System'
 import { DUR, EASE_IN_OUT, EASE_OUT, useReducedMotion } from './motion'
 import './motion.css'
 import './style.css'
+
+const keepPrimary: MappingAlgorithm = (seed, derived) => {
+  const base = derived as ReturnType<MappingAlgorithm>
+  return { ...base, colorPrimary: seed.colorPrimary }
+}
 
 // 页面背景跟随主题（Ant Design 只管组件，不管 body）
 function ThemedBody({ dark }: { dark: boolean }) {
@@ -124,7 +130,7 @@ function Root() {
     <ConfigProvider
       locale={lang === 'zh' ? zhCN : enUS}
       theme={{
-        algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+        algorithm: [dark ? theme.darkAlgorithm : theme.defaultAlgorithm, keepPrimary],
         token: {
           colorPrimary: primaryColor,
           borderRadius: 8,
