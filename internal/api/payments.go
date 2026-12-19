@@ -190,7 +190,7 @@ func (s *Server) createPancakeProduct(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	c.SiteName = s.siteBranding(ctx).EffectiveMailFrom()
+	c.SiteName = s.site().EffectiveMailFrom()
 	out, err := s.Payments.CreatePancakeProduct(ctx, c, s.PublicURL)
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error(), "store_id": out.StoreID, "product_id": out.ProductID})
@@ -371,7 +371,7 @@ func (s *Server) topupCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	c.SiteName = s.siteBranding(ctx).EffectiveMailFrom()
+	c.SiteName = s.site().EffectiveMailFrom()
 	a, err := s.Payments.Checkout(ctx, c, o, s.PublicURL)
 	if err != nil {
 		writeError(w, 502, err.Error())

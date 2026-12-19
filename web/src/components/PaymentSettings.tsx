@@ -20,7 +20,8 @@ const secretFields: Record<string, [string, string][]> = {
 }
 
 function ServiceForm({ service, onSave }: { service: PaymentService; onSave: () => void }) {
-  const { t } = useApp()
+  const { t, branding } = useApp()
+  const siteName = branding.site_english_name || branding.site_name || 'Lingshu'
   const { message } = App.useApp()
   const [form] = Form.useForm()
   const [busy, setBusy] = useState('')
@@ -105,7 +106,7 @@ function ServiceForm({ service, onSave }: { service: PaymentService; onSave: () 
         {provider === 'waffo_pancake' && <>
           <Space wrap style={{ marginBottom: 16 }}>
             <Button onClick={fetchCatalog} loading={busy === 'catalog'} disabled={!!busy}>{t('拉取店铺和商品', 'Load stores & products')}</Button>
-            <Button onClick={() => Modal.confirm({ title: t('创建 Lingshu 专用商品？', 'Create a Lingshu product?'), content: t('将在当前店铺创建并发布一次性商品；店铺 ID 留空时会先创建新店铺。已有资源会保留。', 'Creates and publishes a one-time product in the selected store, or creates a store first when no store is selected. Existing resources are kept.'), onOk: createProduct })} disabled={!!busy}>{t('创建专用商品', 'Create dedicated product')}</Button>
+            <Button onClick={() => Modal.confirm({ title: t(`创建 ${siteName} 专用商品？`, `Create a ${siteName} product?`), content: t('将在当前店铺创建并发布一次性商品；店铺 ID 留空时会先创建新店铺。已有资源会保留。', 'Creates and publishes a one-time product in the selected store, or creates a store first when no store is selected. Existing resources are kept.'), onOk: createProduct })} disabled={!!busy}>{t('创建专用商品', 'Create dedicated product')}</Button>
           </Space>
           {catalog.length > 0 && <Space wrap style={{ marginBottom: 16 }}>
             <Select style={{ minWidth: 210 }} placeholder={t('选择店铺', 'Select store')} value={storeID || undefined} options={catalog.map((s) => ({ value: s.id, label: s.name }))} onChange={(v) => { form.setFieldValue(['values', 'store_id'], v); form.setFieldValue(['values', 'product_id'], '') }} />

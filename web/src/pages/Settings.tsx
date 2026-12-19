@@ -4,7 +4,7 @@ import { post, put } from '../api'
 import { useApp } from '../app'
 
 export default function Settings() {
-  const { user, lang, currency, theme, setPref, reload, money, rate, t } = useApp()
+  const { user, lang, currency, theme, setPref, reload, externalStorefront, money, rate, t } = useApp()
   const { message } = App.useApp()
   const [pwdOpen, setPwdOpen] = useState(false)
   const [form] = Form.useForm<{ old_password: string; new_password: string; confirm: string }>()
@@ -23,7 +23,8 @@ export default function Settings() {
       await put('/api/me/password', { old_password: v.old_password, new_password: v.new_password })
       setPwdOpen(false)
       message.success(t('密码已修改，请用新密码重新登录', 'Password changed. Please sign in again.'))
-      await reload() // 所有会话已失效，回到登录页
+      if (externalStorefront) window.location.replace('/login') // 外部门面走整页登录
+      else await reload() // 所有会话已失效，回到登录页
     } catch (e) {
       message.error((e as Error).message)
     }
@@ -31,7 +32,8 @@ export default function Settings() {
 
   const logout = async () => {
     await post('/api/auth/logout').catch(() => {})
-    await reload()
+    if (externalStorefront) window.location.replace('/login')
+    else await reload()
   }
 
   return (

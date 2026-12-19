@@ -14,13 +14,17 @@ export type GuideClient = {
   notes: [string, string][]
 }
 
-export type GuideURLs = { base: string; root: string } // base 带 /v1，root 是根地址
+export type GuideURLs = { base: string; root: string; name?: string } // base 带 /v1，root 是根地址，name 是站点英文名
 
 export const KEY_PLACEHOLDER = 'sk-ls-你的key'
 
+function guideSiteName(urls: GuideURLs): string {
+  return urls.name?.trim() || 'Lingshu'
+}
+
 // Magpie 导入链接：chat、responses 带 /v1，anthropic 用根地址。key 只在本人能看到的页面（刚创建 key 的弹窗）里带上。
 export function magpieImportURL(urls: GuideURLs, key?: string): string {
-  const params = new URLSearchParams({ name: 'Lingshu', id: 'lingshu', chat: urls.base, responses: urls.base, anthropic: urls.root })
+  const params = new URLSearchParams({ name: guideSiteName(urls), id: 'lingshu', chat: urls.base, responses: urls.base, anthropic: urls.root })
   if (window.location.protocol === 'https:') params.set('website', window.location.origin)
   if (key) params.set('key', key)
   return `https://usemagpie.ai/import#${params.toString()}`
@@ -34,11 +38,11 @@ export const guideClients: GuideClient[] = [
       '把下面这段提示词发给你正在用的 Agent（Claude Code、Codex 等），它会向你要 key，先测试连接，再备份并修改所选 Agent 的配置。',
       'Send this prompt to the agent you use (Claude Code, Codex, …). It asks for your key, tests the connection first, then backs up and updates the selected agent’s config.',
     ],
-    code: ({ base, root }) => `Switch this agent's model provider to my Lingshu API gateway.
+    code: (urls) => `Switch this agent's model provider to my ${guideSiteName(urls)} API gateway.
 
 Gateway:
-- OpenAI-compatible base URL (Chat Completions and Responses): ${base}
-- Anthropic-compatible base URL (Messages): ${root} (no /v1; the client appends /v1/messages itself)
+- OpenAI-compatible base URL (Chat Completions and Responses): ${urls.base}
+- Anthropic-compatible base URL (Messages): ${urls.root} (no /v1; the client appends /v1/messages itself)
 - API key: ask me for it (starts with "sk-ls-"). Never print it back or commit it; store it only in my user-level config or an environment variable.
 
 Steps:
@@ -46,8 +50,8 @@ Steps:
    If anything fails.Show the error (key redacted), give your diagnosis, and tell me what to check on the gateway website (for example: whether the key is valid and enabled, whether the account has enough balance, whether the key's group is healthy and offers this model, and whether the base URL is correct). Then stop and wait for me to fix it.
 2. Ask which agent to configure (Codex, Claude Code, OpenClaw, OpenCode, ZCode, WorkBuddy, etc.), find its user-level config file, and back it up before editing.
 3. Update the config:
-   - Claude Code: in ~/.claude/settings.json under "env", set ANTHROPIC_BASE_URL=${root} and ANTHROPIC_AUTH_TOKEN=<key> (not ANTHROPIC_API_KEY; no /v1).
-   - Codex: in ~/.codex/config.toml, add [model_providers.lingshu] with base_url="${base}" and env_key="LINGSHU_API_KEY", set model_provider="lingshu", and tell me how to export the variable. The model must support /v1/responses; if the cheapest one doesn't, use the cheapest one that does.
+   - Claude Code: in ~/.claude/settings.json under "env", set ANTHROPIC_BASE_URL=${urls.root} and ANTHROPIC_AUTH_TOKEN=<key> (not ANTHROPIC_API_KEY; no /v1).
+   - Codex: in ~/.codex/config.toml, add [model_providers.lingshu] with base_url="${urls.base}" and env_key="LINGSHU_API_KEY", set model_provider="lingshu", and tell me how to export the variable. The model must support /v1/responses; if the cheapest one doesn't, use the cheapest one that does.
    - Others: use the OpenAI-compatible URL with a Bearer token, or the Anthropic-compatible URL if the tool uses the Messages API.
 4. Tell me how to reload the agent, and summarize the changes (file path, backup path, model, key masked).`,
     notes: [
@@ -94,12 +98,12 @@ Steps:
     label: 'Codex',
     intro: ['在 Codex 的用户配置里加一个服务商，再把 key 放进环境变量。', 'Add a provider to your Codex user config and put the key in an environment variable.'],
     file: '~/.codex/config.toml',
-    code: ({ base }) => `model = "换成支持 Responses 协议的模型"
+    code: (urls) => `model = "换成支持 Responses 协议的模型"
 model_provider = "lingshu"
 
 [model_providers.lingshu]
-name = "Lingshu"
-base_url = "${base}"
+name = "${guideSiteName(urls)}"
+base_url = "${urls.base}"
 env_key = "LINGSHU_API_KEY"
 
 # 终端里：export LINGSHU_API_KEY=${KEY_PLACEHOLDER}`,

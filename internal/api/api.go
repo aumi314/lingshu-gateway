@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aumi314/lingshu/internal/config"
 	"github.com/aumi314/lingshu/internal/payments"
 	"github.com/aumi314/lingshu/internal/relay"
 	"github.com/aumi314/lingshu/internal/store"
@@ -24,6 +25,9 @@ type Server struct {
 	PublicURL string
 	Payments  *payments.Gateway
 	FXURL     string // 实时汇率接口，测试时替换；空表示 fx.URL
+	Site      config.Site
+	// Storefront 非空时挂载外部静态门面；公开页面交给它，/console 和 /assets 仍用内置页面。
+	Storefront *Storefront
 
 	mail           *mailGateway
 	emailLimitMu   sync.Mutex
@@ -38,6 +42,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	// 登录
 	s.guard = newLoginGuard()
 	s.redeemGuard = &redeemGuard{fails: map[int64][]time.Time{}}
+	if s.Site == (config.Site{}) {
+		s.Site = config.DefaultSite()
+	}
 	if s.Payments == nil {
 		s.Payments = payments.NewGateway()
 	}
@@ -137,8 +144,19 @@ func (s *Server) Register(mux *http.ServeMux) {
 
 	// 其余路径交给前端页面
 	if s.Web != nil {
-		mux.Handle("/", StaticWithBranding(s.Web, s.siteBranding))
+		builtin := Static(s.Web, s.Site, s.Storefront != nil)
+		if s.Storefront != nil {
+			mux.Handle("/", s.Storefront.Handler(builtin))
+		} else {
+			mux.Handle("/", builtin)
+		}
+	} else if s.Storefront != nil {
+		mux.Handle("/", s.Storefront.Handler(Static(nil, s.Site, true)))
 	}
+}
+
+func (s *Server) site() config.Site {
+	return s.Site.Normalized()
 }
 
 // ---- 通用 ----
@@ -181,7 +199,9 @@ func (s *Server) admin(next handler) http.HandlerFunc {
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }

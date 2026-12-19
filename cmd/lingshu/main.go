@@ -153,8 +153,16 @@ func serve() error {
 	mux.Handle("POST /v1/systemone", h.Serve(usage.SystemOne))
 	mux.HandleFunc("GET /v1/models", h.ServeModels)
 	mux.HandleFunc("GET /v1/usage", h.ServeUsage)
+	var storefront *api.Storefront
+	if cfg.StorefrontDir != "" {
+		storefront, err = api.OpenStorefront(cfg.StorefrontDir)
+		if err != nil {
+			return fmt.Errorf("打开站点门面目录失败: %w", err)
+		}
+		defer storefront.Close()
+	}
 	dist, _ := fs.Sub(web.Dist, "dist")
-	apiServer := &api.Server{Store: s, Relay: h, Web: dist, PublicURL: cfg.PublicURL}
+	apiServer := &api.Server{Store: s, Relay: h, Web: dist, PublicURL: cfg.PublicURL, Site: cfg.Site, Storefront: storefront}
 	apiServer.Register(mux)
 	go apiServer.RunFX(ctx)
 
@@ -163,10 +171,10 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: relay.CollapseDoubleV1(mux), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: api.GuardPaths(relay.CollapseDoubleV1(mux)), ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
-	slog.Info("灵枢已启动", "listen", cfg.Listen)
+	slog.Info("灵枢已启动", "listen", cfg.Listen, "site", cfg.Site.Name, "external_storefront", storefront != nil)
 
 	select {
 	case err := <-errCh:

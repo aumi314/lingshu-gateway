@@ -10,7 +10,7 @@ import { rowEditing } from '../rowEditing'
 type KeyForm = { name: string; group_id: number; quota_limit?: number | null; expires_at?: Dayjs | null }
 
 export default function Keys() {
-  const { money, t, currency, rate } = useApp()
+  const { money, t, currency, rate, branding } = useApp()
   const { message } = App.useApp()
   const [keys, setKeys] = useState<APIKey[]>([])
   const [groups, setGroups] = useState<Group[]>([])
@@ -123,7 +123,7 @@ export default function Keys() {
   }
 
   const base = apiBaseURL || `${window.location.origin}/v1`
-  const urls = { base, root: base.replace(/\/v1\/?$/, '') }
+  const urls = { base, root: base.replace(/\/v1\/?$/, ''), name: branding.site_english_name || branding.site_name || 'Lingshu' }
 
   return (
     <div className="page">

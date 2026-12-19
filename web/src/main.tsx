@@ -1,13 +1,14 @@
-import { StrictMode, useEffect } from 'react'
+import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
-import { App as AntApp, ConfigProvider, Spin, theme } from 'antd'
+import { Alert, App as AntApp, Button, ConfigProvider, Spin, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import { AppProvider, useApp } from './app'
 import { isAdmin } from './api'
+import { loginPath, safeNext } from './redirect'
 import AppLayout from './components/AppLayout'
 import Login from './pages/Login'
 import Register from './pages/Register'
@@ -40,26 +41,85 @@ function ThemedBody({ dark }: { dark: boolean }) {
   return null
 }
 
+function AuthError({ message, onRetry }: { message: string; onRetry: () => Promise<void> }) {
+  const { t } = useApp()
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="center-screen" style={{ padding: 24 }}>
+      <Alert
+        type="error"
+        showIcon
+        title={t('无法确认登录状态', 'Could not verify your session')}
+        description={message}
+        action={
+          <Button
+            loading={busy}
+            onClick={async () => {
+              setBusy(true)
+              try {
+                await onRetry()
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            {t('重试', 'Retry')}
+          </Button>
+        }
+      />
+    </div>
+  )
+}
+
+function ExternalRedirect({ to }: { to: string }) {
+  useEffect(() => {
+    window.location.replace(to)
+  }, [to])
+  return (
+    <div className="center-screen">
+      <Spin size="large" />
+    </div>
+  )
+}
+
+function useNextTarget(): string {
+  const location = useLocation()
+  const stateFrom = (location.state as { from?: unknown } | null)?.from
+  const queryNext = new URLSearchParams(location.search).get('next')
+  return safeNext(typeof stateFrom === 'string' && stateFrom ? stateFrom : queryNext ?? '/console')
+}
+
 // 控制台要求登录；没登录就去登录页，登录后回到原来要去的页面
 function RequireUser() {
-  const { user } = useApp()
+  const { user, authError, retryAuth, externalStorefront } = useApp()
   const location = useLocation()
-  if (!user) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
+  if (authError) return <AuthError message={authError} onRetry={retryAuth} />
+  if (!user) {
+    const next = safeNext(location.pathname + location.search + location.hash)
+    if (externalStorefront) return <ExternalRedirect to={loginPath(next)} />
+    return <Navigate to="/login" replace state={{ from: next }} />
+  }
   return <Outlet />
 }
 
 // 已登录（包括刚登录成功）时，回到原来要去的页面
 function LoginRoute() {
   const { user } = useApp()
-  const from = (useLocation().state as { from?: string } | null)?.from ?? '/console'
-  return user ? <Navigate to={from} replace /> : <Login />
+  const next = useNextTarget()
+  return user ? <Navigate to={next} replace /> : <Login />
+}
+
+function RegisterRoute() {
+  const { user } = useApp()
+  const next = useNextTarget()
+  return user ? <Navigate to={next} replace /> : <Register next={next} />
 }
 
 function Root() {
   const { user, loading, dark, lang, branding } = useApp()
   const reducedMotion = useReducedMotion()
   dayjs.locale(lang === 'zh' ? 'zh-cn' : 'en')
-  const primaryColor = branding.preset === 'academic-split' ? '#185f63' : '#4d6bfe'
+  const primaryColor = branding.primary_color || '#4d6bfe'
   return (
     <ConfigProvider
       locale={lang === 'zh' ? zhCN : enUS}
@@ -91,7 +151,7 @@ function Root() {
           <Routes>
             <Route index element={<Welcome />} />
             <Route path="login" element={<LoginRoute />} />
-            <Route path="register" element={user ? <Navigate to="/console" replace /> : <Register />} />
+            <Route path="register" element={<RegisterRoute />} />
             <Route path="terms" element={<Legal kind="terms" />} />
             <Route path="privacy" element={<Legal kind="privacy" />} />
             <Route path="console" element={<RequireUser />}>

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aumi314/lingshu/internal/config"
 )
 
 // mailGateway 对每个账号串行刷新令牌；发信结果不明确时停止，避免重复投递。
@@ -23,6 +25,7 @@ type mailGateway struct {
 	client             *http.Client
 	tokenURL, graphURL string
 	cooldown           time.Time
+	site               config.Site
 }
 type mailToken struct {
 	mu              sync.Mutex
@@ -37,8 +40,8 @@ type mailError struct {
 }
 
 func (e *mailError) Error() string { return e.message }
-func newMailGateway() *mailGateway {
-	return &mailGateway{accounts: map[int64]*mailToken{}, client: &http.Client{Timeout: 20 * time.Second}, tokenURL: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token", graphURL: "https://graph.microsoft.com/v1.0/me/sendMail"}
+func newMailGateway(site config.Site) *mailGateway {
+	return &mailGateway{accounts: map[int64]*mailToken{}, client: &http.Client{Timeout: 20 * time.Second}, tokenURL: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token", graphURL: "https://graph.microsoft.com/v1.0/me/sendMail", site: site}
 }
 func (g *mailGateway) token(ctx context.Context, s *store.Store, a store.MailAccount, force bool) (string, error) {
 	g.mu.Lock()
@@ -134,7 +137,7 @@ func (g *mailGateway) send(ctx context.Context, s *store.Store, accounts []store
 		}
 		token, err := g.token(ctx, s, a, false)
 		if err == nil {
-			fromName := s.Branding(ctx).EffectiveMailFrom()
+			fromName := g.site.EffectiveMailFrom()
 			payload := map[string]any{"message": map[string]any{"subject": subject, "body": map[string]string{"contentType": "Text", "content": text}, "from": map[string]any{"emailAddress": map[string]string{"address": a.Email, "name": fromName}}, "toRecipients": []any{map[string]any{"emailAddress": map[string]string{"address": to}}}}, "saveToSentItems": true}
 			raw, _ := json.Marshal(payload)
 			req, _ := http.NewRequestWithContext(ctx, "POST", g.graphURL, bytes.NewReader(raw))
@@ -207,7 +210,7 @@ func (s *Server) superAdmin(next handler) http.HandlerFunc {
 	})
 }
 func (s *Server) registerMail(mux *http.ServeMux) {
-	s.mail = newMailGateway()
+	s.mail = newMailGateway(s.site())
 	mux.HandleFunc("GET /api/admin/mail-accounts", s.superAdmin(s.listMailAccounts))
 	mux.HandleFunc("POST /api/admin/mail-accounts", s.superAdmin(s.saveMailAccount))
 	mux.HandleFunc("PUT /api/admin/mail-accounts/{id}", s.superAdmin(s.saveMailAccount))
@@ -337,7 +340,7 @@ func (s *Server) testMailAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Enabled = true
-	brand := s.siteBranding(r.Context()).EffectiveMailFrom()
+	brand := s.site().EffectiveMailFrom()
 	if err := s.mail.send(r.Context(), s.Store, []store.MailAccount{a}, to, brand+" Outlook delivery test", "This is an authorized "+brand+" email delivery test. No action is required."); err != nil {
 		mailFailure(w, err)
 		return

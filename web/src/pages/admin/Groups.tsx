@@ -12,7 +12,7 @@ type DeleteImpact = { key_count: number; usernames: string[] }
 
 // 放在「定价」页的标签里（pages/admin/Pricing.tsx），不单独成页
 export default function Groups() {
-  const { t } = useApp()
+  const { t, branding } = useApp()
   const { message } = App.useApp()
   const [groups, setGroups] = useState<Group[]>([])
   const [userGroups, setUserGroups] = useState<UserGroup[]>([])
@@ -222,7 +222,7 @@ export default function Groups() {
           <Form.Item name="enabled" label={t('启用', 'Enabled')} valuePropName="checked">
             <Switch />
           </Form.Item>
-          <Form.Item name="is_public" label={t('适用范围', 'Availability')} valuePropName="checked" extra={t('所有用户指全部已启用的灵枢用户，不代表免登录或对互联网开放。', 'All users means every enabled Lingshu user; login is still required.') }>
+          <Form.Item name="is_public" label={t('适用范围', 'Availability')} valuePropName="checked" extra={t(`所有用户指全部已启用的${branding.site_name || branding.site_english_name}用户，不代表免登录或对互联网开放。`, `All users means every enabled ${branding.site_english_name || branding.site_name} user; login is still required.`) }>
             <Switch checkedChildren={t('所有用户', 'All users')} unCheckedChildren={t('指定用户分组', 'Selected groups')} />
           </Form.Item>
           <Form.Item noStyle dependencies={['is_public']}>
