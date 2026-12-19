@@ -12,14 +12,11 @@
  * 也可以传入页面自己的请求函数（复用 ApiError / Retry-After 解析）：
  *   await window.LingshuCaptcha.solveCaptcha({ request: (url, body) => post(url, body) })
  *
- * 内置控制台 web/src/captcha.ts 直接引用本文件，两边共用同一份算法实现。
+ * 内置控制台 web/src/captcha.ts 以副作用导入复用本文件，随前端构建打包；两边共用这一份算法。
+ * 文件保持经典脚本写法（不写 import/export），浏览器直接引入、Node 测试和 Vite 构建都能加载。
  */
 (function (root, factory) {
-  var api = factory(root)
-  if (typeof module === 'object' && module.exports) {
-    module.exports = api
-  }
-  root.LingshuCaptcha = api
+  root.LingshuCaptcha = factory(root)
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
   'use strict'
 

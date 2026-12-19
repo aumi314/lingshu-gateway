@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import test from 'node:test'
-import captcha from './captcha.js'
+import './captcha.js'
 
+const captcha = globalThis.LingshuCaptcha
 const { leadingZeroBits, solveChallenge, solveCaptcha } = captcha
 
-test('exposes the browser global alongside the module export', () => {
-  assert.equal(globalThis.LingshuCaptcha, captcha)
+test('exposes the browser global', () => {
+  assert.equal(typeof captcha, 'object')
+  assert.equal(typeof captcha.fetchChallenge, 'function')
+  assert.equal(typeof captcha.solveCaptcha, 'function')
 })
 
 function sha256(text) {

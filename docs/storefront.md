@@ -2,7 +2,7 @@
 
 同一个灵枢（Lingshu）二进制内置默认灵枢门面；部署时可用 `LINGSHU_STOREFRONT_DIR` 挂载一份可信的外部静态门面。品牌来自部署环境变量，不写数据库、不在后台编辑。外部门面只接管公开页面与独立资源，控制台、API、协议入口和支付回调仍由内置程序提供。
 
-本文按真实请求与响应描述门面需要实现的行为，供 AI 开发者从零实现或审查一套外部门面。可直接复用的官方人机验证浏览器模块在 `scripts/storefront/captcha.js`。
+本文按真实请求与响应描述门面需要实现的行为，供 AI 开发者从零实现或审查一套外部门面。可直接复用的官方人机验证浏览器模块在 `web/src/storefront/captcha.js`。
 
 ## 1. 环境变量
 
@@ -137,7 +137,7 @@ Cache-Control: no-cache
 
 #### 官方浏览器模块
 
-公开仓库的 `scripts/storefront/captcha.js` 是可直接复用的官方实现（无依赖、无需构建，内置控制台 `web/src/captcha.ts` 直接引用同一文件，两边只有这一份算法）。把它复制到门面的 `/storefront/` 下并按内容哈希命名，页面在 `common.js` 之前引入：
+公开仓库的 `web/src/storefront/captcha.js` 是可直接复用的官方实现（无依赖、经典脚本，不写 `import`/`export`；内置控制台 `web/src/captcha.ts` 直接引用同一文件并随前端打包，两边只有这一份算法）。把它复制到门面的 `/storefront/` 下并按内容哈希命名，页面在 `common.js` 之前引入：
 
 ```html
 <script src="/storefront/captcha.<12位内容哈希>.js" defer></script>
@@ -412,6 +412,6 @@ sha256sum /path/to/storefront-dist/storefront/*.js /path/to/storefront-dist/stor
 - 外部门面：上述公开页面/图标/资源返回正确内容与响应头；`/console` 仍为内置控制台；缺失资源、未知路径、目录、符号链接、穿越路径返回 404；未登录 `/console` 整页跳 `/login?next=...`；登录回跳保留查询与片段；非法 `next` 不跳出 `/console`；已登录访问 `/login`、`/register` 跳过；退出、改密、会话失效整页登录；`/api/me` 网络失败显示可重试错误；控制台主色与图标跟随部署配置。
 - 外部门面的首页：`/api/me` `200` 和 `401` 都只有一个主入口；已登录主入口指向安全 `next` 或 `/console`；注册开放时没有“联系管理员开通账号”提示；`/api/me` 失败时可重试。
 - 语言偏好：首页中英文切换写入 `lingshu.prefs` 并保留其他偏好字段，登录、注册、条款、隐私页和控制台延续同一语言；桌面和移动端英文布局无溢出。
-- 人机验证：内置控制台与外部静态门面共用 `scripts/storefront/captcha.js`；发码前解题，登录 `401 captcha:true` 记住下次解题，`428` 重新取题只重试一次，`429` 按 `Retry-After` 倒计时；协议过期 `400` 重新拉取协议并让用户重新勾选。
+- 人机验证：内置控制台与外部静态门面共用 `web/src/storefront/captcha.js`；发码前解题，登录 `401 captcha:true` 记住下次解题，`428` 重新取题只重试一次，`429` 按 `Retry-After` 倒计时；协议过期 `400` 重新拉取协议并让用户重新勾选。
 - 路径守卫：外部门面模式下穿越路径、空段、点段和编码分隔符返回 404；`/api/*` 与 `/v1/*` 保持原 ServeMux 归一化行为（如 `/v1//messages` 重定向、`/v1/v1/*` 合并），默认内置模式不额外套路径守卫。
 - 数据库测试只使用独立可丢弃库；不访问生产、不修改线上数据。
