@@ -8,7 +8,7 @@ import { solveCaptcha } from '../captcha'
 import { fetchLegal, legalRequired, type LegalDocs } from '../legal'
 import { normalizeRegistration, type RegistrationFlags } from '../registration'
 
-export default function Register() {
+export default function Register({ next = '/console' }: { next?: string }) {
   const { reload, t } = useApp()
   const { message } = App.useApp()
   const [form] = Form.useForm()
@@ -99,7 +99,7 @@ export default function Register() {
       await post('/api/auth/register', body)
       await reload()
       message.success(t('账号已创建', 'Account created'))
-      nav('/console', { replace: true })
+      nav(next, { replace: true })
     } catch (e) {
       setError((e as Error).message)
     } finally {

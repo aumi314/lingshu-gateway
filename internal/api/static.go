@@ -1,32 +1,33 @@
 package api
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"html"
 	"io/fs"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
-	"github.com/aumi314/lingshu/internal/store"
+	"github.com/aumi314/lingshu/internal/config"
 )
 
 var (
-	htmlTitlePattern      = regexp.MustCompile(`(?is)<title>.*?</title>`)
-	htmlThemeColorPattern = regexp.MustCompile(`(?i)<meta\s+name="theme-color"\s+content="[^"]*"\s*/?>`)
+	htmlTitlePattern = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	htmlLinkPattern  = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	htmlHrefPattern  = regexp.MustCompile(`(?i)\bhref="[^"]*"`)
+	htmlHeadEnd      = regexp.MustCompile(`(?is)</head\s*>`)
 )
 
-// Static 提供嵌入的前端页面。带哈希的 assets 长期缓存；其余路径都返回 index.html（前端路由），且不缓存。
-func Static(dist fs.FS) http.Handler {
-	return StaticWithBranding(dist, nil)
-}
-
-// StaticWithBranding 在返回 index.html 时直出当前站点标题与白名单品牌配置，避免首屏闪烁。
-func StaticWithBranding(dist fs.FS, branding func(context.Context) store.Branding) http.Handler {
-	files := http.FileServerFS(dist)
-	index, _ := fs.ReadFile(dist, "index.html")
+// Static 提供嵌入的前端页面。带哈希的 assets 长期缓存；其余路径返回 index.html（前端路由），且不缓存。
+// site 来自部署环境，external 表示公开页面是否已由外部门面接管（内置页面只服务 /console 子树）。
+func Static(dist fs.FS, site config.Site, external bool) http.Handler {
+	var files http.Handler
+	var index []byte
+	if dist != nil {
+		files = http.FileServerFS(dist)
+		index, _ = fs.ReadFile(dist, "index.html")
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.NotFound(w, r)
@@ -34,7 +35,11 @@ func StaticWithBranding(dist fs.FS, branding func(context.Context) store.Brandin
 		}
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if strings.HasPrefix(path, "assets/") {
-			if _, err := fs.Stat(dist, path); err == nil {
+			if dist == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if info, err := fs.Stat(dist, path); err == nil && info.Mode().IsRegular() {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				files.ServeHTTP(w, r)
 				return
@@ -46,35 +51,67 @@ func StaticWithBranding(dist fs.FS, branding func(context.Context) store.Brandin
 			http.Error(w, "前端还没有构建，请先运行 make build", http.StatusNotFound)
 			return
 		}
-		body := index
-		if branding != nil {
-			body = injectBrandingHTML(index, branding(r.Context()))
-		}
+		body := injectSiteHTML(index, site, external)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Write(body)
 	})
 }
 
-func injectBrandingHTML(index []byte, b store.Branding) []byte {
-	out := htmlTitlePattern.ReplaceAll(index, []byte("<title>"+html.EscapeString(b.DisplayTitle())+"</title>"))
-	if b.Preset == store.BrandingPresetAcademicSplit {
-		out = htmlThemeColorPattern.ReplaceAll(out, []byte(`<meta name="theme-color" content="#185f63" />`))
+// injectSiteHTML 在返回内置 index.html 时直出站点标题、公开配置和运行模式，避免首屏闪烁。
+func injectSiteHTML(index []byte, site config.Site, external bool) []byte {
+	site = site.Normalized()
+	out := htmlTitlePattern.ReplaceAll(index, []byte("<title>"+html.EscapeString(site.DisplayTitle())+"</title>"))
+	if site.LogoURL != "" {
+		out = replaceIconLinks(out, site.LogoURL)
 	}
-	raw, err := json.Marshal(b)
-	if err != nil {
-		return out
+	public, err := json.Marshal(site.Public())
+	if err == nil {
+		out = injectHeadTag(out, `<script id="lingshu-site-config" type="application/json">`+safeJSONForScript(public)+`</script>`)
 	}
-	// 防止 JSON 内容闭合 script 标签，同时 type="application/json" 不触发可执行脚本，兼容严格 CSP。
-	safe := strings.ReplaceAll(string(raw), "<", `\u003c`)
-	tag := []byte(`<script id="lingshu-site-config" type="application/json">` + safe + `</script>`)
-	if i := bytes.Index(bytes.ToLower(out), []byte("</head>")); i >= 0 {
-		res := make([]byte, 0, len(out)+len(tag)+1)
-		res = append(res, out[:i]...)
+	runtime, _ := json.Marshal(struct {
+		ExternalStorefront bool `json:"external_storefront"`
+	}{ExternalStorefront: external})
+	out = injectHeadTag(out, `<script id="lingshu-runtime" type="application/json">`+safeJSONForScript(runtime)+`</script>`)
+	return out
+}
+
+func replaceIconLinks(doc []byte, logoURL string) []byte {
+	escaped := html.EscapeString(logoURL)
+	return htmlLinkPattern.ReplaceAllFunc(doc, func(tag []byte) []byte {
+		lower := strings.ToLower(string(tag))
+		if !strings.Contains(lower, `rel="icon"`) && !strings.Contains(lower, `rel="apple-touch-icon"`) && !strings.Contains(lower, `rel="shortcut icon"`) {
+			return tag
+		}
+		return htmlHrefPattern.ReplaceAll(tag, []byte(`href="`+escaped+`"`))
+	})
+}
+
+func injectHeadTag(doc []byte, tag string) []byte {
+	if loc := htmlHeadEnd.FindIndex(doc); loc != nil {
+		res := make([]byte, 0, len(doc)+len(tag)+1)
+		res = append(res, doc[:loc[0]]...)
 		res = append(res, tag...)
 		res = append(res, '\n')
-		res = append(res, out[i:]...)
+		res = append(res, doc[loc[0]:]...)
 		return res
 	}
-	return out
+	return append(doc, []byte(tag)...)
+}
+
+// safeJSONForScript 防止 JSON 内容闭合 script 标签或打断 JavaScript 解析。
+func safeJSONForScript(raw []byte) string {
+	s := string(raw)
+	s = strings.ReplaceAll(s, "<", `\u003c`)
+	s = strings.ReplaceAll(s, ">", `\u003e`)
+	s = strings.ReplaceAll(s, "&", `\u0026`)
+	s = strings.ReplaceAll(s, "\u2028", `\u2028`)
+	s = strings.ReplaceAll(s, "\u2029", `\u2029`)
+	return s
 }

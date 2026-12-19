@@ -910,3 +910,21 @@ DMIT 模型 ID 1 `deepseek-v4.1-flash` 在保留周末谷价的基础上补齐 U
 - 质量规则升至 `quality-v3.2`，报告格式仍是 v3。可请求性和混池放在能力块开头；指令题换成随机暗号冲突和结尾标记对照。旧规则的指定词、结构化输出、PDF 和尖括号原样输出结果仍可在旧报告读取。
 - 短基准随递推会话补测，仍按各题独立作答。GPT 去掉 1 道旧题、补 5 次短基准；Claude 去掉 2 道旧题、补 2 次短基准。
 - 离线验收：Go 构建、全仓 `go vet`、probe 单测和无监听 relay 单测通过。API 用例交 Claude 跑：`go test ./internal/api -run '^TestProbe' -count=1`，含两协议真实出站角色、额度停机、预检全空、旧项移除和 `Retry-After: 0`。本阶段未运行 Postgres、Docker、本地监听或浏览器。
+
+## 2026-12-19 · 站点门面与部署品牌
+
+- 同一个官方二进制内置默认灵枢门面，部署时可用 `LINGSHU_STOREFRONT_DIR` 挂载可信自定义静态门面。站点名、英文名、邮件发件名、控制台主色和同源图标改由 `LINGSHU_SITE_NAME`、`LINGSHU_SITE_ENGLISH_NAME`、`LINGSHU_MAIL_FROM_NAME`、`LINGSHU_PRIMARY_COLOR`、`LINGSHU_LOGO_URL` 配置；后台站点品牌卡和 `PUT /api/admin/settings` 的 `branding` 写入已删除，旧库 `settings.site_branding` 原样保留且程序不读不写。`GET /api/site-config` 只返回 `site_name`、`site_english_name`、`primary_color`、`logo_url`，标题、侧栏、控制台明暗主题主色与交互态、图标、邮件主题/正文/发件名和支付商品名都读取部署配置。
+- 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标和 `/storefront/*`；`/console` 子树、`/assets`、`/healthz`、API、模型协议和支付回调仍由内置程序提供。门面文件经 `os.Root` 只读打开，拒绝穿越、符号链接、目录和非普通文件，缺资源与未知路径返回 404。路径守卫只在外部门面挂载时启用，`/api/*`、`/v1/*` 保持原 ServeMux 归一化与 `/v1/v1/*` 合并，默认内置模式不套守卫。
+- 外部门面模式下退出、改密、会话失效和未登录进入 `/console` 走整页 `/login`，安全回跳只允许同源 `/console` 子树并保留查询和片段（如 `/console/wallet?order=...`）；已登录跳过登录和注册；`/api/me` 的 `401` 视为未登录，网络错误或 `5xx` 显示可重试错误。外部门面首页只保留一个主入口：已登录指向安全 `next` 或 `/console`，未登录指向 `/login`（带安全 `next`）；开放注册时隐藏“联系管理员开通账号”提示，关闭注册时隐藏注册按钮并显示提示。首页支持中英文切换，公开页面和控制台共用 `lingshu.prefs` 保存语言并保留 `currency`/`theme`，登录后切换同步服务端。
+- 官方人机验证浏览器模块 `web/src/storefront/captcha.js` 同时供内置控制台（`web/src/captcha.ts` 导入，随 Vite 打包嵌入二进制）和外部静态门面（复制同一文件并以经典脚本直接引入）共用，挂载 `window.LingshuCaptcha`，提供 `solveCaptcha`、`solveChallenge`、`fetchChallenge`、`leadingZeroBits`；放在 `web/src/` 下是因为发布流程把 `scripts/` 视为本机脚本、不进成品。运行时和公开规范只要求 `/storefront/*` 普通文件与存在的同名图标，不强制 `manifest.json` 或固定图标清单。协议版本过期返回 `400`，页面重新拉取协议并让用户重新勾选；人机验证失效或未携带证明返回 `428`，重新取题解题并只重试一次；登录 `401 captcha:true` 记住下次提交前解题；`429` 按 `Retry-After` 倒计时且不自动重试。
+- 独立视觉门面的源码和静态包在公开仓库外单独交付；问渠包 24 个文件、178106 字节，`manifest.json` 哈希 `e8efbb20edc9`，与公开仓库的共用验证模块逐字节一致。
+- 本地验收：`gofmt`、`go vet ./...`、`go build ./...`、全量 `go test -p 1 ./... -count=1`（独立可丢弃库 `lingshu_storefront_test`）通过；Node 22 下 `npm --prefix web test`（14 项）与 `npm --prefix web run build` 通过并恢复 `web/dist/.gitkeep`。真实 Go 服务 + Playwright 九段全部通过：默认内置门面、内置人机验证、问渠 HTTP、首页入口、中英文切换（含移动端英文布局）、浏览器流程（登录回跳、退出、改密、会话过期、控制台主色与图标、资源 404 与穿越）、注册与协议（四种模式、真实 `400` 协议版本更新、邮箱模式 `428` 重新取题）、人机验证 `401/428`、限流 `429`；使用独立可丢弃库 `lingshu_storefront_e2e_default`、`lingshu_storefront_e2e_wenqu`，无阻塞项。
+
+## 被取代的站点品牌决策原文（2026-12-13，2026-12-19 移出 decisions）
+
+### 站点品牌与外观主题（2026-12-13 确认）
+
+- 商业版（DMIT 灵枢）与高校团队版（UM 问渠）共用同一官方二进制，不再为换品牌维护本地补丁分支，也不在后端加外挂前端目录（避免前后端版本失配；如未来需要完全独立的前端，在 Nginx/Caddy 层托管静态文件并反代 `/api/`、`/v1/`）。
+- 品牌与外观配置统一存入数据库 `settings.site_branding`（JSON），包含中英文站点名、邮件发件名、外观预设（`default` 默认暗色 / `academic-split` 深青绿学术左右分栏）、标志样式（`lingshu` / `wenqu`）及登录页纯文本展示项；严禁自定义 HTML/CSS/JS，不另建复杂图片上传系统。
+- 公开接口 `GET /api/site-config` 仅返回白名单品牌字段（`Cache-Control: no-cache`）；服务端返回 `index.html` 时同步替换 `<title>`、`theme-color` 并注入 `<script id="lingshu-site-config" type="application/json">`（转义 `<` 防闭合注入，兼容严格 CSP），避免打开定制站点时首屏闪现默认品牌。
+- 两套登录页外观共用同一份 `Login` 表单和认证逻辑，保留原有欢迎首页 `/` 与中英文切换；邮件发件名、验证码邮件与支付描述统一读取品牌配置。

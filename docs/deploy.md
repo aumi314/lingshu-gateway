@@ -1,12 +1,50 @@
 # 部署与运维
 
-项目在本机 WSL 管理源码和构建，仓库为 `https://github.com/aumi314/lingshu-gateway`。目前运行两套实例，**共用同一份官方二进制**（通过后台「系统设置 → 站点品牌」区分品牌与登录页主题）：
+项目在本机 WSL 管理源码和构建，仓库为 `https://github.com/aumi314/lingshu-gateway`。目前运行两套实例，**共用同一份官方二进制**（通过部署环境变量和 `LINGSHU_STOREFRONT_DIR` 区分门面与品牌）：
 - **DMIT 商业版**：部署在个人 DMIT 洛杉矶服务器（`45.59.185.30`），线上入口 `https://gateway.piqode.com`，默认 API Base URL `https://gateway.piqode.com/v1`，由 `lingshu-deploy.timer` 自动拉取 `main-latest` 发布。
-- **UM580D 团队版（问渠 Wenqu）**：部署在课题组实体机 `um580d`（本地 PostgreSQL 18 + Nginx + 千兆校园网有线 `eno1`），线上入口 `https://lingshu.focuskeeper.cn`（经已备案的腾讯云 `42.192.106.29` 隧道反代；未备案域名 `lingshu.piqode.com` 走腾讯云 443 会触发 ICP 拦截），当前从 `main-latest` 手动同步官方二进制（暂未接自动拉取）。
+- **UM580D 团队版（问渠 Wenqu）**：部署在课题组实体机 `um580d`（本地 PostgreSQL 18 + Nginx + 千兆校园网有线 `eno1`），线上入口 `https://lingshu.focuskeeper.cn`（经已备案的腾讯云 `42.192.106.29` 隧道反代；未备案域名 `lingshu.piqode.com` 走腾讯云 443 会触发 ICP 拦截），当前从 `main-latest` 手动同步官方二进制（暂未接自动拉取）；公开页面由仓库外的独立静态门面挂载提供。
 
 ## 当前运行基线
 
 2026-11-05 起由自动发布部署，当前版本以 DMIT `/opt/lingshu/release.json` 为准（`source` 为 `github-actions main-latest`），每次发布记录在 `journalctl -u lingshu-deploy.service`，不再逐次在此手写。改为自动发布前的手动发布记录、初次上线和真实支付等验收证据见 `docs/history.md`。
+
+## 站点门面与品牌部署
+
+同一份二进制内置默认灵枢门面；需要独立视觉时，在 `/etc/lingshu/env` 设置 `LINGSHU_STOREFRONT_DIR` 挂载可信静态门面。完整门面协议、认证流程、资源构建和可信包审查见 [站点门面规范](storefront.md)。
+
+部署环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `LINGSHU_SITE_NAME` | `灵枢` | 中文站点名 |
+| `LINGSHU_SITE_ENGLISH_NAME` | `Lingshu` | 英文站点名 |
+| `LINGSHU_MAIL_FROM_NAME` | 空 | 邮件发件人显示名；留空回退英文名、中文站点名 |
+| `LINGSHU_PRIMARY_COLOR` | `#4d6bfe` | 控制台主色（`#rrggbb`） |
+| `LINGSHU_LOGO_URL` | 空 | 同源图标路径，如 `/storefront/logo.svg` |
+| `LINGSHU_STOREFRONT_DIR` | 空 | 外部静态门面目录；空表示使用内置灵枢门面 |
+
+- 品牌不再写数据库：旧库 `settings.site_branding` 原样保留且程序不读不写；后台已删除站点品牌卡，`PUT /api/admin/settings` 收到 `branding` 返回 400。
+- 标题、侧栏、控制台主色与交互态、邮件主题/正文/发件名、支付商品名都读取上述环境变量；`GET /api/site-config` 只返回 `site_name`、`site_english_name`、`primary_color`、`logo_url`。
+- 外部门面只接管 `/`、`/login`、`/register`、`/terms`、`/privacy`、站点图标和 `/storefront/*`；`/console` 子树、`/assets`、`/healthz`、`/api/*`、`/v1/*` 和支付回调仍由内置程序提供。外部门面目录由 `os.Root` 只读打开，拒绝符号链接、目录、非普通文件与穿越路径，缺失或未知路径返回 404。
+- 外部门面模式下，退出、改密、会话失效和未登录进入 `/console` 都整页跳 `/login`；回跳 `next` 只接受同源 `/console` 子树并保留查询和片段。
+
+独立视觉门面的源码与可部署静态包放在公开仓库外单独交付和审查。部署时在目标主机的部署环境变量中设置站点信息与门面目录，例如：
+
+```text
+LINGSHU_STOREFRONT_DIR=/opt/lingshu/storefront/current
+LINGSHU_SITE_NAME=示例站点
+LINGSHU_SITE_ENGLISH_NAME=Example
+LINGSHU_MAIL_FROM_NAME=Example
+LINGSHU_PRIMARY_COLOR=#123456
+LINGSHU_LOGO_URL=/storefront/logo.svg
+```
+
+构建、验证、原子切换与回滚：
+
+1. 在门面源码目录构建并自检静态包，构建时保留上一版已哈希资源，避免旧标签页请求旧哈希时 404；公开仓库不再提供静态包验证器，审查清单和可复用的人机验证浏览器模块见 [站点门面规范](storefront.md)。
+2. 把新包复制到 `/opt/lingshu/storefront/site-<构建哈希>`，目录内只放普通文件；用临时符号链接加 `mv -Tf` 原子替换 `current`，重启 `lingshu.service`（门面目录在进程启动时用 `os.Root` 打开）。
+3. 核对 `/healthz`、`/`、`/login`、站点图标、`/storefront/` 新哈希资源和 `/console` 控制台主色/图标。
+4. 回滚：把 `current` 原子指回上一版本目录并重启服务；确认稳定前保留旧版本目录。旧库 `settings.site_branding` 不需要也不应修改。
 
 ## 运维速查
 
@@ -144,7 +182,7 @@ GitHub 或自动发布不可用时使用。
 
 邮箱注册版本合并并完成自动发布后，先保持邮箱注册关闭，导入和测试发信账号，再开放邮箱注册。操作使用超级管理员权限，入口为“系统设置 → 注册管理 → 发信账号”。
 
-1. 从项目外的私有配置导入五个 Outlook 账号：原始文件第 3 个为主发，第 4～7 个依次备用。每个账号填写邮箱、Client ID 和独立 Refresh Token；Client ID 可共用，新增窗口会预填已有账号的 Client ID。发件名称固定为 `Lingshu`。保存后只显示授权已配置，编辑时 Refresh Token 留空保留原值。
+1. 从项目外的私有配置导入五个 Outlook 账号：原始文件第 3 个为主发，第 4～7 个依次备用。每个账号填写邮箱、Client ID 和独立 Refresh Token；Client ID 可共用，新增窗口会预填已有账号的 Client ID。发件名称由部署环境变量 `LINGSHU_MAIL_FROM_NAME` 决定（留空依次回退 `LINGSHU_SITE_ENGLISH_NAME`、`LINGSHU_SITE_NAME`）。保存后只显示授权已配置，编辑时 Refresh Token 留空保留原值。
 2. 逐个点击“检查授权”。需要 Microsoft Graph `Mail.Send` 与 `offline_access` 授权。修改邮箱、Client ID 或 Refresh Token 后重新检查。按上移、下移调整主备顺序；停用账号不参与发送。
 3. 逐个点击“测试邮件”，收件地址默认 `support@piqode.com`。此操作会实际发送邮件。五个账号分别确认提交结果并核对收件箱；Graph `202` 和后台“已提交发送”表示微软已接受请求，实际收件由收件端验收，发件账号的“已发送”记录可辅助核对。
 4. 授权和收件验证完成后，打开“开放注册”，勾选“邮箱认证”并保存。至少有一个启用且授权检查通过的账号时才允许保存。用受控收件箱验证收码、注册、默认分组、自动登录，再退出并用用户名和密码登录。需要邀请码限制时同时勾选“注册码验证”；两项都选时注册必须同时验证。关闭开放注册仅影响后续注册，已有账号正常使用。

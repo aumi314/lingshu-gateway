@@ -772,17 +772,12 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"cny_per_usd": s.cnyPerUSD(r), "payment_enabled": payment == "true", "registration_mode": registrationMode, "registration_enabled": registration.Enabled, "registration_code_required": registration.CodeRequired, "registration_email_required": registration.EmailRequired, "api_base_url": apiBaseURL, "timezone": billing.ZoneName(),
 		"fx_mode": s.fxMode(r.Context()), "fx_status": s.fxStatus(r.Context()), "announcement": s.announcement(r.Context()),
 		"user_agreement": legal.UserAgreement, "privacy_policy": legal.PrivacyPolicy, "legal_version": legal.Version,
-		"branding": s.siteBranding(r.Context()),
 	})
-}
-
-func (s *Server) siteBranding(ctx context.Context) store.Branding {
-	return s.Store.Branding(ctx)
 }
 
 func (s *Server) getSiteConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, http.StatusOK, s.siteBranding(r.Context()))
+	writeJSON(w, http.StatusOK, s.site().Public())
 }
 
 // maxAnnouncement 是公告的字数上限（概览页顶部一条提示，写客服方式、维护通知这类短文字）。
@@ -857,9 +852,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		Announcement              *string          `json:"announcement"`
 		UserAgreement             *string          `json:"user_agreement"`
 		PrivacyPolicy             *string          `json:"privacy_policy"`
-		Branding                  *store.Branding  `json:"branding"`
+		Branding                  json.RawMessage  `json:"branding"`
 	}
 	if !readJSON(w, r, &in) {
+		return
+	}
+	if len(in.Branding) > 0 {
+		writeError(w, http.StatusBadRequest, "站点品牌改由部署环境变量配置，不能在后台修改")
 		return
 	}
 	if in.CNYPerUSD != nil && !in.CNYPerUSD.IsPositive() {
@@ -1021,19 +1020,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.PrivacyPolicy != nil {
 		kv = append(kv, [2]string{"privacy_policy", *in.PrivacyPolicy})
-	}
-	if in.Branding != nil {
-		validBranding, err := store.ValidateBranding(*in.Branding)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		rawBranding, err := json.Marshal(validBranding)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "序列化品牌配置失败")
-			return
-		}
-		kv = append(kv, [2]string{store.SettingKeySiteBranding, string(rawBranding)})
 	}
 	if err := s.Store.SetSettings(r.Context(), kv); err != nil {
 		writeStoreError(w, err)

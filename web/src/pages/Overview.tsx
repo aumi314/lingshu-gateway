@@ -10,7 +10,7 @@ import { guideClients, magpieImportURL, type GuideURLs } from '../guide'
 const LOW_BALANCE_USD = 1 // 余额低于这个数提前提醒，免得调用突然被拒
 
 export default function Overview() {
-  const { user, money, t } = useApp()
+  const { user, money, t, branding } = useApp()
   const [today, setToday] = useState<LogsResponse | null>(null)
   const [month, setMonth] = useState<LogsResponse | null>(null)
   const [keys, setKeys] = useState<APIKey[] | null>(null)
@@ -35,7 +35,7 @@ export default function Overview() {
 
   const balance = Number(user?.balance ?? 0)
   const base = apiBaseURL || `${window.location.origin}/v1`
-  const urls: GuideURLs = { base, root: base.replace(/\/v1\/?$/, '') }
+  const urls: GuideURLs = { base, root: base.replace(/\/v1\/?$/, ''), name: branding.site_english_name || branding.site_name || 'Lingshu' }
   const topupAction = topupOpen
     ? <Link to="/console/wallet"><Button size="small" type="primary">{t('充值', 'Top up')}</Button></Link>
     : <Typography.Text type="secondary">{t('联系管理员充值', 'Ask an admin to top up')}</Typography.Text>

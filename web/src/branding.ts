@@ -1,71 +1,41 @@
 // 公开站点品牌配置：优先同步读取服务端直出到 index.html 的 JSON，避免首屏闪现默认品牌。
-export type BrandingPreset = 'default' | 'academic-split'
-export type LogoStyle = 'lingshu' | 'wenqu'
-
 export type SiteBranding = {
   site_name: string
   site_english_name: string
-  mail_from_name: string
-  preset: BrandingPreset
-  logo_style: LogoStyle
-  login_title: string
-  login_subtitle: string
-  login_slogan: string
-  account_label: string
-  account_placeholder: string
-  login_footer: string
+  primary_color: string
+  logo_url: string
 }
 
 export const DEFAULT_BRANDING: SiteBranding = {
   site_name: '灵枢',
   site_english_name: 'Lingshu',
-  mail_from_name: '',
-  preset: 'default',
-  logo_style: 'lingshu',
-  login_title: '',
-  login_subtitle: '',
-  login_slogan: '',
-  account_label: '',
-  account_placeholder: '',
-  login_footer: '',
+  primary_color: '#4d6bfe',
+  logo_url: '',
 }
 
-export const WENQU_PRESET: SiteBranding = {
-  site_name: '问渠',
-  site_english_name: 'Wenqu',
-  mail_from_name: 'Wenqu',
-  preset: 'academic-split',
-  logo_style: 'wenqu',
-  login_title: '登录问渠',
-  login_subtitle: '课题组及校内教师的科研智能支撑平台',
-  login_slogan: '问渠那得清如许\n为有源头活水来',
-  account_label: '用户名',
-  account_placeholder: '请输入用户名',
-  login_footer: '首次使用，请联系课题组管理员开通账号',
+const colorPattern = /^#[0-9a-fA-F]{6}$/
+
+function normalizeLogoURL(raw: unknown): string {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return ''
+  if (/[\x00-\x1f\x7f\s]/.test(value)) return ''
+  if (/[?#]/.test(value)) return ''
+  const lower = value.toLowerCase()
+  if (lower.includes('%2e') || lower.includes('%2f') || lower.includes('%5c') || lower.includes('%00')) return ''
+  if (value.slice(1).split('/').some((seg) => seg === '' || seg === '.' || seg === '..')) return ''
+  return value
 }
 
 export function normalizeBranding(raw?: Partial<SiteBranding> | null): SiteBranding {
-  const preset: BrandingPreset = raw?.preset === 'academic-split' ? 'academic-split' : 'default'
-  const logo_style: LogoStyle = raw?.logo_style === 'wenqu' ? 'wenqu' : 'lingshu'
-  const site_name = (raw?.site_name ?? '').trim()
-  const site_english_name = (raw?.site_english_name ?? '').trim()
+  const siteName = (raw?.site_name ?? '').trim()
+  const englishName = (raw?.site_english_name ?? '').trim()
+  const color = (raw?.primary_color ?? '').trim()
   return {
-    site_name: site_name || (!site_english_name ? DEFAULT_BRANDING.site_name : ''),
-    site_english_name: site_english_name || (!site_name ? DEFAULT_BRANDING.site_english_name : ''),
-    mail_from_name: (raw?.mail_from_name ?? '').trim(),
-    preset,
-    logo_style,
-    login_title: (raw?.login_title ?? '').trim(),
-    login_subtitle: (raw?.login_subtitle ?? '').trim(),
-    login_slogan: (raw?.login_slogan ?? '').trim(),
-    account_label: (raw?.account_label ?? '').trim(),
-    account_placeholder: (raw?.account_placeholder ?? '').trim(),
-    login_footer: (raw?.login_footer ?? '').trim(),
+    site_name: siteName || (englishName ? '' : DEFAULT_BRANDING.site_name),
+    site_english_name: englishName || (siteName ? '' : DEFAULT_BRANDING.site_english_name),
+    primary_color: colorPattern.test(color) ? color.toLowerCase() : DEFAULT_BRANDING.primary_color,
+    logo_url: normalizeLogoURL(raw?.logo_url),
   }
-}
-
-export function hasInjectedBranding(): boolean {
-  return typeof document !== 'undefined' && !!document.getElementById('lingshu-site-config')
 }
 
 export function readInitialBranding(): SiteBranding {
@@ -76,6 +46,17 @@ export function readInitialBranding(): SiteBranding {
     return normalizeBranding(JSON.parse(el.textContent) as Partial<SiteBranding>)
   } catch {
     return DEFAULT_BRANDING
+  }
+}
+
+export function readExternalStorefront(): boolean {
+  if (typeof document === 'undefined') return false
+  const el = document.getElementById('lingshu-runtime')
+  if (!el?.textContent) return false
+  try {
+    return (JSON.parse(el.textContent) as { external_storefront?: unknown }).external_storefront === true
+  } catch {
+    return false
   }
 }
 

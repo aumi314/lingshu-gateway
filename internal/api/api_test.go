@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/aumi314/lingshu/internal/config"
 	"github.com/aumi314/lingshu/internal/relay"
 	"github.com/aumi314/lingshu/internal/store"
 )
@@ -27,6 +28,10 @@ type env struct {
 }
 
 func newEnv(t *testing.T) *env {
+	return newEnvWith(t, nil)
+}
+
+func newEnvWith(t *testing.T, configure func(*Server)) *env {
 	t.Helper()
 	url := os.Getenv("LINGSHU_TEST_DATABASE_URL")
 	if url == "" {
@@ -72,12 +77,15 @@ func newEnv(t *testing.T) *env {
 	mux := http.NewServeMux()
 	h := relay.NewHandler(s)
 	web := fstest.MapFS{
-		"index.html":      {Data: []byte("<html>lingshu</html>")},
+		"index.html":      {Data: []byte(`<!doctype html><html><head><link rel="icon" href="/assets/logo.svg" /><title>灵枢 Lingshu</title></head><body>lingshu</body></html>`)},
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
 	}
-	api := &Server{Store: s, Relay: h, Web: web}
+	api := &Server{Store: s, Relay: h, Web: web, Site: config.DefaultSite()}
+	if configure != nil {
+		configure(api)
+	}
 	api.Register(mux)
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(GuardPaths(mux))
 	t.Cleanup(srv.Close)
 	return &env{t: t, store: s, srv: srv, api: api}
 }
@@ -398,7 +406,7 @@ func TestStaticPages(t *testing.T) {
 	}
 	for _, p := range []string{"/", "/keys", "/admin/channels"} {
 		resp, body := get(p)
-		if resp.StatusCode != 200 || body != "<html>lingshu</html>" || resp.Header.Get("Cache-Control") != "no-cache" {
+		if resp.StatusCode != 200 || !strings.Contains(body, "<body>lingshu</body>") || !strings.Contains(body, "<title>灵枢 Lingshu</title>") || !strings.Contains(body, `"external_storefront":false`) || resp.Header.Get("Cache-Control") != "no-cache" {
 			t.Errorf("%s 应返回 index.html 且不缓存: %d %q %q", p, resp.StatusCode, body, resp.Header.Get("Cache-Control"))
 		}
 	}

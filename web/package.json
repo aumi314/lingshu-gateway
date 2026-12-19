@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
-    "test": "node --experimental-strip-types --test src/channelUrls.test.mjs"
+    "test": "node --experimental-strip-types --test src/channelUrls.test.mjs src/redirect.test.mjs src/storefront/captcha.test.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",

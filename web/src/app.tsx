@@ -1,8 +1,8 @@
 // 全局状态：当前用户、偏好（语言 / 货币 / 主题）、汇率，以及据此生成的翻译和金额格式化函数。
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { get, put, type Preferences, type User } from './api'
-import { brandTitle, hasInjectedBranding, normalizeBranding, readInitialBranding, type SiteBranding } from './branding'
+import { ApiError, get, put, type Preferences, type User } from './api'
+import { brandTitle, readExternalStorefront, readInitialBranding, type SiteBranding } from './branding'
 import { prefersReducedMotion } from './motion'
 
 type Lang = 'zh' | 'en'
@@ -20,8 +20,10 @@ export type AppState = {
   theme: ThemeMode
   dark: boolean // 实际生效的主题
   branding: SiteBranding
+  externalStorefront: boolean
+  authError: string
   reload: () => Promise<void>
-  reloadBranding: () => Promise<void>
+  retryAuth: () => Promise<void>
   setPref: (p: Preferences) => Promise<void>
   /** 中英文写在调用处：t('余额', 'Balance') */
   t: (zh: string, en: string) => string
@@ -65,29 +67,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [rate, setRate] = useState(6.7)
   const [zoneName, setZoneName] = useState('Asia/Shanghai')
   const [prefs, setPrefs] = useState<Preferences>(localPrefs)
-  const [branding, setBranding] = useState<SiteBranding>(readInitialBranding)
+  const [branding] = useState<SiteBranding>(readInitialBranding)
+  const [externalStorefront] = useState(readExternalStorefront)
+  const [authError, setAuthError] = useState('')
   const systemDark = useSystemDark()
-
-  const reloadBranding = useCallback(async () => {
-    try {
-      const b = await get<Partial<SiteBranding>>('/api/site-config')
-      setBranding(normalizeBranding(b))
-    } catch {
-      // 网络波动时保留当前品牌配置，避免退回默认品牌闪烁
-    }
-  }, [])
 
   const reload = useCallback(async () => {
     try {
       const me = await get<{ user: User; cny_per_usd: string; timezone?: string }>('/api/me')
       setUser(me.user)
+      setAuthError('')
       setRate(Number(me.cny_per_usd))
       if (me.timezone) setZoneName(me.timezone)
       const p = { ...localPrefs(), ...me.user.preferences }
       setPrefs(p)
       localStorage.setItem(LOCAL_KEY, JSON.stringify(p))
-    } catch {
-      setUser(null)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setUser(null)
+        setAuthError('')
+      } else {
+        setAuthError(e instanceof Error ? e.message : '连不上服务器，请检查网络后重试')
+      }
     } finally {
       setLoading(false)
     }
@@ -95,13 +96,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     reload()
-    if (!hasInjectedBranding()) {
-      reloadBranding()
+    const onUnauthorized = () => {
+      setUser(null)
+      setAuthError('')
     }
-    const onUnauthorized = () => setUser(null)
     window.addEventListener('lingshu:unauthorized', onUnauthorized)
     return () => window.removeEventListener('lingshu:unauthorized', onUnauthorized)
-  }, [reload, reloadBranding])
+  }, [reload])
 
   const setPref = useCallback(
     async (p: Preferences) => {
@@ -140,8 +141,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return `${sign}${currency === 'CNY' ? '¥' : '$'}${Math.abs(n).toFixed(digits)}`
     }
     const zone = zoneName === 'Asia/Shanghai' ? t('北京时间', 'Beijing time') : zoneName
-    return { user, loading, rate, zone, lang, currency, theme, dark, branding, reload, reloadBranding, setPref, t, money }
-  }, [user, loading, rate, zoneName, lang, currency, theme, dark, branding, reload, reloadBranding, setPref])
+    return { user, loading, rate, zone, lang, currency, theme, dark, branding, externalStorefront, authError, reload, retryAuth: reload, setPref, t, money }
+  }, [user, loading, rate, zoneName, lang, currency, theme, dark, branding, externalStorefront, authError, reload, setPref])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

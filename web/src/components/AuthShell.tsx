@@ -9,25 +9,6 @@ import Logo from './Logo'
 import '../welcome.css'
 import '../auth.css'
 
-// 学术左右分栏（如问渠）使用白底深青绿主题
-const academicAuthTheme = {
-  algorithm: theme.defaultAlgorithm,
-  token: {
-    colorPrimary: '#185f63',
-    colorPrimaryHover: '#134d50',
-    colorPrimaryActive: '#0f3d40',
-    colorLink: '#185f63',
-    colorLinkHover: '#134d50',
-    colorText: '#1f2937',
-    colorTextPlaceholder: '#9ca3af',
-    colorBgContainer: '#f3f4f6',
-    colorBorder: '#e5e7eb',
-    borderRadius: 10,
-    controlHeightLG: 48,
-    fontSizeLG: 15,
-  },
-}
-
 // 表单固定用墨色主题，不跟随控制台的明暗设置（和首页一致）
 const authTheme = {
   algorithm: theme.darkAlgorithm,
@@ -122,45 +103,7 @@ function Scene() {
 
 export default function AuthShell({ variant, subtitle, children, footer }: { variant: 'login' | 'register'; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   const { t, lang, setPref, branding } = useApp()
-  if (branding.preset === 'academic-split') {
-    const defaultTitle = variant === 'login' ? (branding.login_title || `登录${branding.site_name || branding.site_english_name}`) : t('创建账号', 'Create account')
-    const sloganLines = (branding.login_slogan || '问渠那得清如许\n为有源头活水来').split('\n').filter(Boolean)
-    return (
-      <ConfigProvider theme={academicAuthTheme} button={{ autoInsertSpace: false }}>
-        <div className="ls-acad">
-          <aside className="ls-acad-side">
-            <Link to="/" className="ls-acad-brand" aria-label={t('返回首页', 'Back to home')}>
-              <Logo size={34} lightStroke />
-              <span className="ls-acad-brand-name">
-                {branding.site_name}
-                {branding.site_english_name && <em>{branding.site_english_name}</em>}
-              </span>
-            </Link>
-            <div className="ls-acad-poem" aria-hidden>
-              {sloganLines.map((line, idx) => (
-                <p key={idx} className={idx === sloganLines.length - 1 ? 'ls-acad-poem-main' : 'ls-acad-poem-sub'}>
-                  {line}
-                </p>
-              ))}
-            </div>
-          </aside>
-          <main className="ls-acad-main">
-            <button type="button" className="ls-acad-lang" onClick={() => setPref({ language: lang === 'zh' ? 'en' : 'zh' })}>
-              {lang === 'zh' ? 'EN' : '中文'}
-            </button>
-            <section className="ls-acad-panel">
-              <h1 className="ls-acad-title">{defaultTitle}</h1>
-              {subtitle && <p className="ls-acad-subtitle">{subtitle}</p>}
-              {children}
-              {footer && <div className="ls-acad-foot">{footer}</div>}
-            </section>
-          </main>
-        </div>
-      </ConfigProvider>
-    )
-  }
-
-  const title = variant === 'login' ? (branding.login_title || t('欢迎回来', 'Welcome back')) : t('创建账号', 'Create account')
+  const title = variant === 'login' ? t('欢迎回来', 'Welcome back') : t('创建账号', 'Create account')
   const headline: { text: string; accent?: boolean; br?: boolean }[] =
     lang === 'zh' ? [{ text: '一枢' }, { text: '通', accent: true }, { text: '百脉' }] : [{ text: 'One pivot,' }, { text: '', br: true }, { text: 'every ' }, { text: 'model', accent: true }, { text: '.' }]
   let n = 0

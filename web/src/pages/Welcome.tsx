@@ -179,7 +179,7 @@ export default function Welcome() {
     {
       id: 'claude',
       label: 'Claude Code',
-      code: `# ${t('换成灵枢的地址和 key，其余照旧', 'Point at Lingshu, everything else stays the same')}
+      code: `# ${t(`换成${zhName}的地址和 key，其余照旧`, `Point at ${enName}, everything else stays the same`)}
 $ export ANTHROPIC_BASE_URL="${base}"
 $ export ANTHROPIC_AUTH_TOKEN="sk-ls-..."
 $ claude --model qwen3.8-max`,
@@ -190,7 +190,7 @@ $ claude --model qwen3.8-max`,
       code: `$ export LINGSHU_KEY="sk-ls-..."
 $ codex -m deepseek-v4.1-flash \\
     -c model_provider=lingshu \\
-    -c 'model_providers.lingshu={name="Lingshu",base_url="${base}/v1",env_key="LINGSHU_KEY",wire_api="responses"}'`,
+    -c 'model_providers.lingshu={name="${enName}",base_url="${base}/v1",env_key="LINGSHU_KEY",wire_api="responses"}'`,
     },
     {
       id: 'curl',
@@ -248,7 +248,7 @@ resp = client.chat.completions.create(
     <div className="ls-landing">
       <header className="ls-nav">
         <div className="ls-brand">
-          <Logo size={34} lightStroke={branding.logo_style === 'wenqu'} />
+          <Logo size={34} />
           <span className="ls-brand-name">
             {branding.site_name}{' '}
             {branding.site_english_name && <em>{branding.site_english_name}</em>}
@@ -369,14 +369,10 @@ resp = client.chat.completions.create(
             <p>经脉者，所以能决死生，处百病，调虚实，不可不通。</p>
             <cite>——《灵枢·经脉》</cite>
           </blockquote>
-        ) : branding.login_slogan ? (
-          <blockquote data-reveal>
-            <p>{branding.login_slogan.replace(/\n+/g, '，')}。</p>
-          </blockquote>
         ) : null}
         <div className="ls-footer-line">
           <span>{branding.site_name}{branding.site_english_name && branding.site_english_name !== branding.site_name ? ` ${branding.site_english_name}` : ''}</span>
-          <span>{branding.login_footer || t('团队内部使用 · 账号由管理员创建', 'Internal use · accounts created by admins')}</span>
+          <span>{t('团队内部使用 · 账号由管理员创建', 'Internal use · accounts created by admins')}</span>
         </div>
       </footer>
     </div>
