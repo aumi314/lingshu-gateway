@@ -928,3 +928,19 @@ DMIT 模型 ID 1 `deepseek-v4.1-flash` 在保留周末谷价的基础上补齐 U
 - 品牌与外观配置统一存入数据库 `settings.site_branding`（JSON），包含中英文站点名、邮件发件名、外观预设（`default` 默认暗色 / `academic-split` 深青绿学术左右分栏）、标志样式（`lingshu` / `wenqu`）及登录页纯文本展示项；严禁自定义 HTML/CSS/JS，不另建复杂图片上传系统。
 - 公开接口 `GET /api/site-config` 仅返回白名单品牌字段（`Cache-Control: no-cache`）；服务端返回 `index.html` 时同步替换 `<title>`、`theme-color` 并注入 `<script id="lingshu-site-config" type="application/json">`（转义 `<` 防闭合注入，兼容严格 CSP），避免打开定制站点时首屏闪现默认品牌。
 - 两套登录页外观共用同一份 `Login` 表单和认证逻辑，保留原有欢迎首页 `/` 与中英文切换；邮件发件名、验证码邮件与支付描述统一读取品牌配置。
+
+## 2026-12-19 · 问渠公网域名切换与许可证调整（#157、#158）
+
+- 问渠（UM580D）公网入口切换至 `https://wenqu.focuskeeper.cn`，腾讯云 Nginx 与 HTTPS 证书同时覆盖 `wenqu.focuskeeper.cn` 与旧域 `lingshu.focuskeeper.cn` 保持兼容，问渠 `LINGSHU_PUBLIC_URL` 同步更新，`/healthz` 与 `/api/site-config` 核验通过（#157，`d73e045`）。
+- 仓库根目录 `LICENSE` 由 AGPL-3.0 切换为 MIT + NO CLAUDE License（MITNC-1.0）（#158，`6ff101b`）；只改文档与 `LICENSE`，未触发自动发布，两套线上实例仍运行 `d110b3b`。
+
+## 被取代的开源许可证决策原文（2026-11-05，2026-12-19 移出 decisions）
+
+### 开源许可证（2026-11-05 确认）
+
+- 仓库采用 AGPL-3.0，`LICENSE` 为 GNU 官网原文（https://www.gnu.org/licenses/agpl-3.0.txt）。别人修改后以网络服务方式提供给他人使用时，须向使用者公开修改后的源码；仓库本身已公开，对本项目无额外负担。
+- 依赖均为 MIT / BSD / Apache 等宽松许可，可并入 AGPL 项目。`references/` 不进仓库、不引用其代码（new-api 等为 AGPL 或其他许可，不受影响）。
+
+## 2026-12-21 · 长程稳定性与可观测对比调研、线上核验及架构盲审
+
+- 对照只读参考 `references/magpie`（`92c798aac`）与灵枢代码（`6ff101b` / 线上 `d110b3b`），结合 DMIT 与问渠只读日志核验及独立架构盲审，完整梳理出已复现缺陷、线上真实痛点与四步演进路线；详见 [长程稳定性与可观测研究](research/magpie-stability-and-observability.md)。未改生产代码或线上数据，待用户拍板后排期执行。
