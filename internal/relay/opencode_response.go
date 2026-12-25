@@ -111,6 +111,7 @@ type openCodeCompletionOut struct {
 
 // openCodeChunk 是上游流里的一块，和 OpenAI 的 chat.completion.chunk 对齐。
 type openCodeChunk struct {
+	Type        string          `json:"type"`
 	ID          string          `json:"id"`
 	Created     int64           `json:"created"`
 	Model       string          `json:"model"`
@@ -169,7 +170,7 @@ func (c *openCodeCollector) add(data []byte) error {
 	if err := json.Unmarshal(data, &chunk); err != nil {
 		return errors.New("上游返回了无法解析的内容")
 	}
-	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+	if chunk.Type == "error" || len(chunk.Error) > 0 && string(chunk.Error) != "null" {
 		return errors.New("上游返回了错误事件")
 	}
 	if chunk.ID != "" {
@@ -184,9 +185,13 @@ func (c *openCodeCollector) add(data []byte) error {
 	if chunk.ServiceTier != "" {
 		c.serviceTier = chunk.ServiceTier
 	}
-	// usage 单独成块，choices 是空数组，照原样带回去，计费才拿得到缓存和推理 token
+	// 有的上游把输入、缓存和输出拆在不同的块里，null 不覆盖实报值。
 	if len(chunk.Usage) > 0 && string(chunk.Usage) != "null" {
-		c.usage = chunk.Usage
+		if c.usage == nil {
+			c.usage = chunk.Usage
+		} else {
+			c.usage = mergeOpenCodeUsage(c.usage, chunk.Usage)
+		}
 	}
 	for _, ch := range chunk.Choices {
 		acc := c.choice(ch.Index)
@@ -222,6 +227,27 @@ func (c *openCodeCollector) add(data []byte) error {
 		}
 	}
 	return nil
+}
+
+func mergeOpenCodeUsage(old, next json.RawMessage) json.RawMessage {
+	var fields, update map[string]json.RawMessage
+	if json.Unmarshal(old, &fields) != nil || fields == nil {
+		return next
+	}
+	if json.Unmarshal(next, &update) != nil {
+		return old
+	}
+	for key, value := range update {
+		if string(value) == "null" {
+			continue
+		}
+		if (key == "prompt_tokens_details" || key == "completion_tokens_details") && fields[key] != nil {
+			value = mergeOpenCodeUsage(fields[key], value)
+		}
+		fields[key] = value
+	}
+	raw, _ := json.Marshal(fields)
+	return raw
 }
 
 // openCodeText 取出增量里的文本；content 为 null 或不是字符串时跳过。
@@ -307,6 +333,9 @@ func (h *Handler) collectOpenCodeChat(resp *http.Response, state *openCodeReques
 			return errResponseTooLarge
 		}
 		if state != nil {
+			if state.tracker != nil {
+				state.tracker.ObserveEvent(ev.Data)
+			}
 			// 占位工具被模型调用时这里报错，整次响应作废
 			if err := state.sanitizeEvent(ev.Data); err != nil {
 				return err

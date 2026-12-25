@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aumi314/lingshu/internal/relay/usage"
 )
 
 const openCodeTemplate = "opencode-zen"
@@ -19,6 +21,7 @@ const openCodeTemplate = "opencode-zen"
 const openCodeContext = "You are opencode, a coding assistant.\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: /workspace\n  Workspace root folder: /workspace\n  Is directory a git repo: no\n  Platform: linux\n</env>"
 
 type openCodeRequest struct {
+	tracker   *usage.Tracker // 非流式聚合中途取消时，保留已经收到的用量
 	stubs     map[string]bool
 	toolNames map[[2]int]string
 }

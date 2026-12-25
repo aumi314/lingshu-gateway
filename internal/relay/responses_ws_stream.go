@@ -31,12 +31,13 @@ type wsResponseWriter struct {
 	responseID   string            // 上游这次响应的 id
 	lastResp     json.RawMessage   // 最近一次事件里的 response 对象
 	output       []json.RawMessage // response.completed 里的 output
-	terminal     bool              // 上游有没有给终态事件
-	terminalData []byte            // 终态事件先攒着，等账结完再发
+	protocol     usage.Protocol
+	terminal     bool   // 上游有没有给终态事件
+	terminalData []byte // 终态事件先攒着，等账结完再发
 }
 
 func newWSResponseWriter(sess *wsSession, ctx context.Context, gen *wsGen) *wsResponseWriter {
-	return &wsResponseWriter{sess: sess, ctx: ctx, gen: gen, header: http.Header{}}
+	return &wsResponseWriter{sess: sess, ctx: ctx, gen: gen, header: http.Header{}, protocol: usage.Responses}
 }
 
 func (w *wsResponseWriter) Header() http.Header { return w.header }
@@ -105,6 +106,15 @@ func (w *wsResponseWriter) emit(raw []byte) {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 		return
 	}
+	if w.terminal {
+		// 终态后的附加事件不能替换终态，迟到的错误仍然优先。
+		tr := usage.NewTracker(w.protocol)
+		tr.ObserveEvent(data)
+		if tr.Failed {
+			w.terminalData = data
+		}
+		return
+	}
 	w.observe(data)
 	if w.terminal {
 		// 终态帧先攒着：等处理器把账结完、日志写进去再发。
@@ -132,10 +142,14 @@ func (w *wsResponseWriter) writeFrame(data []byte) error {
 func (w *wsResponseWriter) observe(data []byte) {
 	var ev struct {
 		Type     string          `json:"type"`
+		Error    json.RawMessage `json:"error"`
 		Response json.RawMessage `json:"response"`
 	}
 	if json.Unmarshal(data, &ev) != nil {
 		return
+	}
+	if len(ev.Error) > 0 && string(ev.Error) != "null" {
+		w.terminal = true
 	}
 	switch ev.Type {
 	case "response.completed", "response.failed", "response.incomplete", "error":
@@ -156,7 +170,7 @@ func (w *wsResponseWriter) observe(data []byte) {
 		w.responseID = obj.ID
 		w.sess.setActiveResponse(obj.ID)
 	}
-	if len(obj.Output) > 0 {
+	if w.terminal {
 		w.output = obj.Output
 	}
 }
@@ -172,56 +186,55 @@ func (w *wsResponseWriter) finish(cancelled bool) {
 		w.buf = nil
 		// 历史记好、连接让出来，再把终态帧发出去：
 		// 客户端收到终态帧马上发下一轮时，这一轮的账已经结完、日志也写好了
-		w.sess.completeGeneration(w.gen, w.responseID, w.output)
+		tr := usage.NewTracker(w.protocol)
+		tr.ObserveEvent(w.terminalData)
+		if tr.Success() && w.status < 400 && !cancelled {
+			w.sess.completeGeneration(w.gen, w.responseID, w.output)
+		}
 		w.sess.releaseGeneration(w.gen)
-		if w.terminalData != nil {
-			w.writeFrame(w.terminalData)
-			return
-		}
-		if cancelled {
+		switch {
+		case w.terminalData == nil && cancelled:
 			w.sendCancelled()
-			return
+		case w.terminalData == nil:
+			w.sendError("server_error", "上游的响应没有正常结束，请稍后重试", "incomplete_response")
+		case !tr.Success() || w.status >= 400:
+			w.sendError("server_error", "上游返回错误或无效结果，请稍后重试", "upstream_error")
+		default:
+			w.writeFrame(w.terminalData)
 		}
-		w.sendError("server_error", "上游的响应没有正常结束，请稍后重试", "incomplete_response")
 		return
 	}
 
 	body := bytes.TrimSpace(w.buf)
-	if len(body) == 0 {
-		w.sess.completeGeneration(w.gen, w.responseID, w.output)
+	tr := usage.NewTracker(w.protocol)
+	tr.ObserveBody(body)
+	if w.status >= 400 || !tr.Success() {
 		w.sess.releaseGeneration(w.gen)
-		w.sendError("server_error", "网关没有拿到上游的任何响应，请稍后重试", "empty_response")
+		switch {
+		case len(body) == 0:
+			w.sendError("server_error", "网关没有拿到上游的任何响应，请稍后重试", "empty_response")
+		case w.status >= 400 || tr.Failed:
+			w.sendErrorBody(body)
+		default:
+			w.sendError("server_error", "上游没有返回有效结果，请稍后重试", "upstream_error")
+		}
 		return
 	}
-	if w.status >= 400 {
-		w.sess.completeGeneration(w.gen, w.responseID, w.output)
-		w.sess.releaseGeneration(w.gen)
-		w.sendErrorBody(body)
-		return
-	}
-	// 整份响应就是一个 response 对象：包成 response.completed
 	var obj struct {
-		ID     string            `json:"id"`
-		Object string            `json:"object"`
+		Status string            `json:"status"`
 		Output []json.RawMessage `json:"output"`
 	}
-	if json.Unmarshal(body, &obj) == nil && obj.Object == "response" {
-		w.responseID = obj.ID
-		w.output = obj.Output
-		w.terminal = true
-		w.sess.completeGeneration(w.gen, w.responseID, w.output)
-		w.sess.releaseGeneration(w.gen)
-		data, err := json.Marshal(map[string]any{"type": "response.completed", "response": json.RawMessage(body)})
-		if err != nil {
-			return
-		}
-		w.writeFrame(data)
-		return
+	_ = json.Unmarshal(body, &obj)
+	kind := "response.completed"
+	if obj.Status == "incomplete" {
+		kind = "response.incomplete"
 	}
-	w.terminal = true
-	w.sess.completeGeneration(w.gen, w.responseID, w.output)
+	if !cancelled {
+		w.sess.completeGeneration(w.gen, tr.ResponseID, obj.Output)
+	}
 	w.sess.releaseGeneration(w.gen)
-	w.writeFrame(body)
+	data, _ := json.Marshal(map[string]any{"type": kind, "response": json.RawMessage(body)})
+	w.writeFrame(data)
 }
 
 // sendErrorBody 把上游的错误响应转成错误帧。

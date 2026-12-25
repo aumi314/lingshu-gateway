@@ -67,7 +67,7 @@ func TestFixtures(t *testing.T) {
 			if got := tr.Result(); got != c.want {
 				t.Errorf("usage = %+v，期望 %+v", got, c.want)
 			}
-			if !tr.Terminal {
+			if !tr.Success() {
 				t.Error("没有识别出正常结束")
 			}
 			if c.responseID != "" && tr.ResponseID != c.responseID {

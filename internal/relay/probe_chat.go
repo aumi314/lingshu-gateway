@@ -225,11 +225,11 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 				c.FirstEventMS = max(int(time.Since(start).Milliseconds()), 1)
 			}
 			c.Events++
+			tracker.ObserveEvent(ev.Data)
 			if string(ev.Data) == "[DONE]" {
 				c.Done = true
 				continue
 			}
-			tracker.ObserveEvent(ev.Data)
 			parse(ev.Data)
 		}
 		if qualityReasoning && !c.Done && c.Error == "" {
@@ -265,7 +265,7 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 	}
 	// 流既没有 [DONE] 也没有结束原因：上游中途断开（2026-11-07 kinght 有 38 / 535 个流一个字没回、约 2 分钟后断开）。
 	// 记成失败，空回答不能算进单词指纹
-	if c.Error == "" && !c.Done && c.FinishReason == "" {
+	if c.Error == "" && !tracker.Success() && !c.Done && c.FinishReason == "" {
 		c.Error = "流没有正常结束（没有结束标记）"
 	}
 	return c

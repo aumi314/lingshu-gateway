@@ -74,6 +74,10 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 			return &failure{status: 502, reason: "读取 Responses JSON 失败", msg: "上游响应读取失败或超过大小限制"}
 		}
 		c.tracker.ObserveBody(raw)
+		if !c.tracker.Success() {
+			h.Health.Record(route.ChannelID, router.Failure)
+			return &failure{status: 502, reason: "无效的 Responses 响应", msg: "上游没有返回有效结果，请稍后重试"}
+		}
 		events, err := state.ObserveBody(raw)
 		streamErr = err
 		if err == nil {
@@ -95,11 +99,11 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 				continue
 			}
 			c.tracker.ObserveEvent(event.Data)
-			data := event.Data
 			if c.tracker.Failed {
-				data = redactKey(data, route.APIKey)
+				streamErr = errors.New("上游在流中报告错误")
+				break
 			}
-			events, err := state.Event(data)
+			events, err := state.Event(event.Data)
 			if err != nil {
 				streamErr = err
 				break
@@ -118,11 +122,11 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 		}
 	}
 	c.log.UpstreamResponseID = state.UpstreamID()
-	if r.Context().Err() != nil {
+	if r.Context().Err() != nil && !c.tracker.Failed && !state.Failed() {
 		c.log.Status = "client_cancelled"
 		return nil
 	}
-	if (streamErr != nil && !errors.Is(streamErr, io.EOF)) || !state.Done() || state.Failed() || !c.tracker.Terminal || c.tracker.Failed {
+	if (streamErr != nil && !errors.Is(streamErr, io.EOF)) || !state.Done() || state.Failed() || !c.tracker.Success() {
 		message := "Responses 上游流在正常结束前断开"
 		if streamErr != nil && !errors.Is(streamErr, io.EOF) {
 			message = "Responses 转接失败: " + streamErr.Error()
@@ -133,9 +137,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 			return &failure{status: 502, reason: message, msg: message}
 		}
 		c.log.Status, c.log.Error = "upstream_error", message
-		if err := emit([][]byte{messagesErrorBody(502, message)}); err != nil {
-			c.log.Status = "client_cancelled"
-		}
+		_ = emit([][]byte{messagesErrorBody(502, message)})
 		return nil
 	}
 	result, err := state.Response()
@@ -145,9 +147,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 			return &failure{status: 502, reason: err.Error(), msg: err.Error()}
 		}
 		c.log.Status, c.log.Error = "upstream_error", err.Error()
-		if err := emit([][]byte{messagesErrorBody(502, err.Error())}); err != nil {
-			c.log.Status = "client_cancelled"
-		}
+		_ = emit([][]byte{messagesErrorBody(502, err.Error())})
 		return nil
 	}
 	if !streaming {

@@ -76,6 +76,7 @@ func TestAttemptSeparatesContentAndStreamEnd(t *testing.T) {
 		content, done bool
 		kind          string
 	}{
+		{"HTTP 200 hidden error", Request{}, Call{HTTPStatus: 200, Text: "partial", BodyComplete: true, AttemptError: "upstream_error", Error: "上游返回错误"}, true, false, "upstream_error"},
 		{"partial text", Request{}, Call{HTTPStatus: 200, Text: "partial"}, true, false, "stream_interrupted"},
 		{"usage only", Request{}, Call{HTTPStatus: 200, Done: true, UsageReported: true, InputTokens: 20}, false, true, "missing_content"},
 		{"valid tool", Request{Tools: tools}, Call{HTTPStatus: 200, Done: true, ToolCalls: []ToolCall{{Name: "weather", Arguments: `{"city":"Oslo"}`}}}, true, true, ""},

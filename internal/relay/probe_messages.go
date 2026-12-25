@@ -310,7 +310,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 		}
 		if json.Unmarshal(b, &body) == nil {
 			setThinking(body.Usage.OutputTokensDetails)
-			if qualityReasoning {
+			if tracker.Success() {
 				c.ID, c.Model, c.FinishReason = body.ID, body.Model, body.StopReason
 				for _, content := range body.Content {
 					switch content.Type {
@@ -353,7 +353,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	if ctx.Err() != nil && c.Error == "" && !c.Done {
 		c.Error = "超时或被取消"
 	}
-	if c.Error == "" && !c.Done && c.FinishReason == "" { // 同 ProbeChat：上游中途断开记成失败
+	if c.Error == "" && !tracker.Success() && !c.Done && c.FinishReason == "" { // 同 ProbeChat：上游中途断开记成失败
 		c.Error = "流没有正常结束（没有 message_stop）"
 	}
 	return c

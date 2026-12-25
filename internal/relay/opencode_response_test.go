@@ -160,6 +160,8 @@ func TestCollectOpenCodeChatRejectsTruncatedStream(t *testing.T) {
 		name   string
 		events []string
 	}{
+		{"只有用量", []string{`{"choices":[],"usage":{"completion_tokens":1}}`, `[DONE]`}},
+		{"错误后有结束标记", []string{`{"type":"error","message":"busy"}`, `[DONE]`}},
 		{"没有结束标记", []string{`{"choices":[{"index":0,"delta":{"content":"半句"}}]}`}},
 		{"没有结束原因", []string{`{"choices":[{"index":0,"delta":{"content":"半句"}}]}`, `[DONE]`}},
 	}

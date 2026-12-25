@@ -254,6 +254,9 @@ func (s *wsSession) runCreate(ctx context.Context, frame map[string]json.RawMess
 	}
 	gen.input = input // 终态时要把这次的输入记进历史
 	w := newWSResponseWriter(s, ctx, gen)
+	if hasCompactionTrigger(frame["input"]) {
+		w.protocol = usage.Compaction
+	}
 	s.handle(w, s.newRequest(ctx, body))
 	w.finish(ctx.Err() != nil)
 }
