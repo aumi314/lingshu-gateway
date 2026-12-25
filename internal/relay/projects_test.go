@@ -30,10 +30,7 @@ func (e *env) withProject(balance string) string {
 
 func (e *env) postAs(key, body string) (int, string, string) {
 	e.t.Helper()
-	saved := e.key
-	e.key = key
-	defer func() { e.key = saved }()
-	resp := e.post("/v1/chat/completions", body, nil)
+	resp := e.post("/v1/chat/completions", body, map[string]string{"Authorization": "Bearer " + key})
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	return resp.StatusCode, string(b), resp.Header.Get("X-Lingshu-Request-Id")
