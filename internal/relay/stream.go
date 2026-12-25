@@ -2,9 +2,11 @@ package relay
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/aumi314/lingshu/internal/relay/usage"
@@ -24,18 +26,23 @@ func readResponseBody(r io.Reader) ([]byte, error) {
 }
 
 type upstreamStream struct {
-	reader *usage.SSEReader
-	timer  *time.Timer
-	idle   time.Duration
+	reader   *usage.SSEReader
+	timer    *time.Timer
+	idle     time.Duration
+	timedOut atomic.Bool
 }
 
 func (h *Handler) upstreamStream(body io.ReadCloser) *upstreamStream {
 	// 只中止上游读取，客户端的 context 仍用于判断是否主动断开。
-	return &upstreamStream{
+	s := &upstreamStream{
 		reader: usage.NewSSEReader(body),
 		idle:   h.streamIdle,
-		timer:  time.AfterFunc(h.streamIdle, func() { body.Close() }),
 	}
+	s.timer = time.AfterFunc(h.streamIdle, func() {
+		s.timedOut.Store(true)
+		body.Close()
+	})
+	return s
 }
 
 func (s *upstreamStream) Close() {
@@ -43,19 +50,36 @@ func (s *upstreamStream) Close() {
 	s.reader.Close()
 }
 
+// isKeepaliveEvent 识别仅保活的心跳事件（如 Anthropic 的 {"type":"ping"}），避免无限续命。
+func isKeepaliveEvent(data []byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return true
+	}
+	if !bytes.Contains(trimmed, []byte(`"ping"`)) {
+		return false
+	}
+	var ev struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(trimmed, &ev) == nil && ev.Type == "ping"
+}
+
 func (s *upstreamStream) Next() (*usage.Event, error) {
 	ev, err := s.reader.Next()
 	if err != nil {
-		if !s.timer.Stop() {
+		s.timer.Stop()
+		if s.timedOut.Load() {
 			return nil, errStreamIdle
 		}
 		return nil, err
 	}
-	if len(bytes.TrimSpace(ev.Data)) > 0 {
-		if !s.timer.Reset(s.idle) {
+	if !isKeepaliveEvent(ev.Data) {
+		if s.timedOut.Load() {
 			s.timer.Stop()
 			return nil, errStreamIdle
 		}
+		s.timer.Reset(s.idle)
 	}
 	return ev, nil
 }

@@ -115,3 +115,32 @@ func TestResponseBodyLimit(t *testing.T) {
 		t.Fatalf("超限响应 %d %v", len(body), err)
 	}
 }
+
+func TestStreamAnthropicPingDoesNotExtendIdle(t *testing.T) {
+	e := newEnv(t)
+	e.exec(`UPDATE groups SET retry_count=0 WHERE id=1`)
+	e.handler.streamIdle = 100 * time.Millisecond
+	e.upstream = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		end := time.After(2 * time.Second)
+		for {
+			io.WriteString(w, "event: ping\ndata: {\"type\":\"ping\"}\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(15 * time.Millisecond):
+			case <-end:
+				t.Error("Anthropic ping 事件持续续期")
+				return
+			}
+		}
+	}
+	resp := e.post("/v1/messages", `{"model":"std-msg","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, nil)
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	log := e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
+	if log.Status != "upstream_error" || !strings.Contains(log.Error, errStreamIdle.Error()) {
+		t.Fatalf("Anthropic ping 超时日志错误 %+v", log)
+	}
+}
