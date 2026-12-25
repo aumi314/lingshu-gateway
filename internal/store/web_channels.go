@@ -507,6 +507,10 @@ type LogEntry struct {
 	Cost                  decimal.Decimal `json:"cost"`
 	Attempts              int             `json:"attempts"`
 	FirstByteMS           int             `json:"first_byte_ms"`
+	FirstContentMS        int             `json:"first_content_ms"`
+	CacheStatus           string          `json:"cache_status"`
+	CancelReason          string          `json:"cancel_reason"`
+	AttemptTrace          json.RawMessage `json:"attempt_trace,omitempty"`
 	TotalMS               int             `json:"total_ms"`
 	CreatedAt             time.Time       `json:"created_at"`
 	ClientIP              string          `json:"client_ip"`
@@ -517,14 +521,19 @@ type LogEntry struct {
 }
 
 type LogSummary struct {
-	TopupTotal    decimal.Decimal `json:"topup_total"`
-	AdjustmentNet decimal.Decimal `json:"adjustment_net"`
-	Requests      int64           `json:"requests"`
-	Failed        int64           `json:"failed"`
-	InputTokens   int64           `json:"input_tokens"` // 含缓存读写
-	CacheRead     int64           `json:"cache_read_tokens"`
-	OutputTokens  int64           `json:"output_tokens"`
-	Cost          decimal.Decimal `json:"cost"`
+	SuccessRequests      int64           `json:"success_requests"`
+	CacheKnownRequests   int64           `json:"cache_known_requests"`
+	CacheKnownRead       int64           `json:"cache_known_read_tokens"`
+	CacheKnownInput      int64           `json:"cache_known_input_tokens"`
+	MedianFirstContentMS *int64          `json:"median_first_content_ms"`
+	TopupTotal           decimal.Decimal `json:"topup_total"`
+	AdjustmentNet        decimal.Decimal `json:"adjustment_net"`
+	Requests             int64           `json:"requests"`
+	Failed               int64           `json:"failed"`
+	InputTokens          int64           `json:"input_tokens"` // 含缓存读写
+	CacheRead            int64           `json:"cache_read_tokens"`
+	OutputTokens         int64           `json:"output_tokens"`
+	Cost                 decimal.Decimal `json:"cost"`
 	// 负载与响应（调用日志，2026-11-07）：区间平均的 RPM 没有意义（7 天 3000 次平均每分钟 0.3 次），
 	// 取最忙那一分钟——它决定会不会撞上游限流。TPM 按输入（含缓存）+ 输出算，和厂商限流口径一致。
 	// 响应时间取中位数：推理请求偶尔几分钟，平均值会被少数长请求拉高。只算成功的请求。
@@ -583,7 +592,15 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, LogSumma
 		return nil, sum, err
 	}
 	sum.Cost = mustDecimal(cost)
+	if err := s.requestLoad(ctx, f, &sum); err != nil {
+		return nil, sum, err
+	}
+	logs, err := s.listLogEntries(ctx, f)
+	return logs, sum, err
+}
 
+func (s *Store) listLogEntries(ctx context.Context, f LogFilter) ([]LogEntry, error) {
+	where, args := f.where()
 	limit := f.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -596,7 +613,7 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, LogSumma
 		       l.input_tokens, l.cache_read_tokens, l.cache_write_tokens, l.output_tokens, l.reasoning_tokens,
 		       l.usage_estimated, l.group_ratio::text, l.cost::text, l.attempts, l.first_byte_ms, l.total_ms, l.created_at,
 		       l.price_rule, l.input_price::text, l.output_price::text, l.client_ip, l.reasoning_effort, l.service_tier,
-		       l.read_ms, l.upstream_start_ms
+		       l.read_ms, l.upstream_start_ms, l.first_content_ms, l.cache_status, l.cancel_reason, l.attempt_trace
 		FROM request_logs l
 		JOIN users u ON u.id = l.user_id
 		LEFT JOIN api_keys k ON k.id = l.api_key_id
@@ -604,9 +621,9 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, LogSumma
 		LEFT JOIN channels c ON c.id = l.channel_id
 		%s ORDER BY l.id DESC LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args)), args...)
 	if err != nil {
-		return nil, sum, err
+		return nil, err
 	}
-	logs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (LogEntry, error) {
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LogEntry, error) {
 		var e LogEntry
 		var ratio, cost, inPrice, outPrice string
 		if err := r.Scan(&e.ID, &e.RequestID, &e.Username, &e.KeyName, &e.GroupName, &e.Protocol, &e.Model,
@@ -615,14 +632,13 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, LogSumma
 			&e.InputTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.OutputTokens, &e.ReasoningTokens,
 			&e.UsageEstimated, &ratio, &cost, &e.Attempts, &e.FirstByteMS, &e.TotalMS, &e.CreatedAt,
 			&e.PriceRule, &inPrice, &outPrice, &e.ClientIP, &e.ReasoningEffort, &e.ServiceTier,
-			&e.ReadMS, &e.UpstreamStartMS); err != nil {
+			&e.ReadMS, &e.UpstreamStartMS, &e.FirstContentMS, &e.CacheStatus, &e.CancelReason, &e.AttemptTrace); err != nil {
 			return e, err
 		}
 		e.GroupRatio, e.Cost = mustDecimal(ratio), mustDecimal(cost)
 		e.InputPrice, e.OutputPrice = mustDecimal(inPrice), mustDecimal(outPrice)
 		return e, nil
 	})
-	return logs, sum, err
 }
 
 // LogModels 返回日志里出现过的模型名，给筛选下拉框用。

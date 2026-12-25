@@ -95,7 +95,7 @@ func TestMessagesResponsesStreamingBillingAndCapabilities(t *testing.T) {
 		t.Fatalf("lifecycle=%d/%d usage=%v %s", starts, stops, used, body)
 	}
 	l := e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
-	if l.Status != "success" || l.InputTokens != 60 || l.CacheReadTokens != 40 || l.OutputTokens != 50 || l.ReasoningTokens != 10 {
+	if l.Status != "success" || l.FirstContentMS == 0 || l.CacheStatus != "hit" || l.InputTokens != 60 || l.CacheReadTokens != 40 || l.OutputTokens != 50 || l.ReasoningTokens != 10 {
 		t.Fatalf("log=%+v", l)
 	}
 	var proto, up, cost string

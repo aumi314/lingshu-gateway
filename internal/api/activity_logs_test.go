@@ -7,8 +7,48 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aumi314/lingshu/internal/router"
 	"github.com/aumi314/lingshu/internal/store"
 )
+
+func TestLogTraceVisibilityAndCooling(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.store.Pool.Exec(t.Context(), `
+  INSERT INTO channels(id,name,api_key) VALUES (1,'内部甲','a'),(2,'内部乙','b');
+  INSERT INTO request_logs(request_id,user_id,protocol,model,channel_id,upstream_model,status,cache_status,attempt_trace,error) VALUES
+  ('one',2,'chat','m',1,'隐藏模型','success','miss','[{"channel_key_id":1234,"channel_name":"内部甲","outcome":"success"}]',''),
+  ('two',2,'chat','m',2,'隐藏模型','upstream_error','','[]','{"error":"内部乙 隐藏模型"}')`); err != nil {
+		t.Fatal(err)
+	}
+	admin, user := e.login("admin"), e.login("bob")
+	for _, query := range []string{"", "&type=request", "&type=all"} {
+		code, body := user.do("GET", "/api/me/logs?channel_id=1"+query, nil, nil)
+		if code != 200 || !strings.Contains(body, `"total":2`) {
+			t.Fatalf("个人筛选: %d %s", code, body)
+		}
+		for _, hidden := range []string{"attempt_trace", "内部", "隐藏模型", "channel_key_id", "channel_name", "upstream_model"} {
+			if strings.Contains(body, hidden) {
+				t.Fatalf("个人日志泄露 %s", hidden)
+			}
+		}
+		code, body = admin.do("GET", "/api/admin/logs?channel_id=1"+query, nil, nil)
+		if code != 200 || !strings.Contains(body, `"total":1`) || !strings.Contains(body, `"cache_known_requests":1`) || !strings.Contains(body, `"attempt_trace":[{`) || !strings.Contains(body, `"channel_key_id":1234`) || !strings.Contains(body, "内部甲") || strings.Contains(body, "内部乙") {
+			t.Fatalf("管理员筛选: %d %s", code, body)
+		}
+	}
+	health := e.api.Relay.Health
+	health.Record(1, router.Unhealthy)
+	var channels []channelView
+	code, body := admin.do("GET", "/api/admin/channels", nil, &channels)
+	if code != 200 || len(channels) != 2 || strings.Count(body, `"cooling_until"`) != 1 {
+		t.Fatalf("渠道冷却返回错误: %d", code)
+	}
+	for _, ch := range channels {
+		if ch.Cooling != (ch.ID == 1) || ch.Cooling && (ch.CoolingUntil == nil || !ch.CoolingUntil.Equal(*health.CoolingUntil(1))) {
+			t.Fatalf("渠道 %d 冷却时间错误", ch.ID)
+		}
+	}
+}
 
 func TestActivityLogs(t *testing.T) {
 	e := newEnv(t)

@@ -248,12 +248,14 @@ func TestStreamEmptyCompactionReturnsError(t *testing.T) {
 }
 
 func TestOpenCodePartialUsageOnCancel(t *testing.T) {
-	tr := usage.NewTracker(usage.Chat)
+	c := call{tracker: usage.NewTracker(usage.Chat), gotResp: true, start: time.Now()}
 	resp := openCodeResponse(openCodeStream(`{"choices":[{"delta":{"content":"你好"}}],"usage":{"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":10}}}`))
-	if err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{tracker: tr}); err == nil {
+	if err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{observe: c.observeEvent}); err == nil {
 		t.Fatal("截断流被当作完整回复")
 	}
-	c := call{tracker: tr, gotResp: true}
+	if c.log.FirstContentMS == 0 {
+		t.Fatal("未记录聚合中收到的首内容")
+	}
 	c.log.Status = "client_cancelled"
 	if u, est := c.settledUsage(); !est || u != (usage.Usage{Input: 2, CacheRead: 10, Output: 2}) {
 		t.Fatal(u, est)

@@ -126,10 +126,12 @@ func (e *env) waitLog(requestID string) store.RequestLog {
 	for time.Now().Before(deadline) {
 		err := e.store.Pool.QueryRow(context.Background(), `
 			SELECT status, http_status, error, model, upstream_model, stream,
-			       input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, upstream_response_id
+			       input_tokens, cache_read_tokens, output_tokens, reasoning_tokens, upstream_response_id,
+			       first_byte_ms, first_content_ms, cache_status, cancel_reason, attempt_trace, usage_estimated
 			FROM request_logs WHERE request_id = $1`, requestID,
 		).Scan(&l.Status, &l.HTTPStatus, &l.Error, &l.Model, &l.UpstreamModel, &l.Stream,
-			&l.InputTokens, &l.CacheReadTokens, &l.OutputTokens, &l.ReasoningTokens, &l.UpstreamResponseID)
+			&l.InputTokens, &l.CacheReadTokens, &l.OutputTokens, &l.ReasoningTokens, &l.UpstreamResponseID,
+			&l.FirstByteMS, &l.FirstContentMS, &l.CacheStatus, &l.CancelReason, &l.AttemptTrace, &l.UsageEstimated)
 		if err == nil {
 			return l
 		}

@@ -100,11 +100,13 @@ func NewHandler(s *store.Store) *Handler {
 
 // call 记录一次请求从进来到结束的全部信息。
 type call struct {
-	proto   usage.Protocol
-	start   time.Time
-	log     store.RequestLog
-	tracker *usage.Tracker
-	body    []byte // 客户端原始请求体，上游没给 usage 时用来估算输入
+	proto          usage.Protocol
+	start          time.Time
+	log            store.RequestLog
+	tracker        *usage.Tracker
+	trace          []store.AttemptTrace
+	upstreamStatus int
+	body           []byte // 客户端原始请求体，上游没给 usage 时用来估算输入
 	// 对话留存：开关打开时记下客户端原始请求体（body 会被换成发往上游的版本）、会话编号和客户端收到的回复
 	clientBody []byte
 	session    string
@@ -554,6 +556,18 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 		n++
 		c.useRoute(route, n)
 		f := h.attempt(out, r, c, route, req)
+		if f != nil {
+			f.reason = redactKeyText(f.reason, route.APIKey)
+			f.msg = redactKeyText(f.msg, route.APIKey)
+		}
+		c.log.Error = redactKeyText(c.log.Error, route.APIKey)
+		if c.tracker.ResponseID != "" {
+			c.log.UpstreamResponseID = c.tracker.ResponseID
+		}
+		if id := c.log.UpstreamResponseID; redactKeyText(id, route.APIKey) != id {
+			c.log.UpstreamResponseID = store.ResponseIDDigest(id)
+		}
+		c.recordAttempt(f)
 		if f == nil {
 			return // 已经给客户端写了响应（成功、不该重试的错误），或者用户已经断开
 		}
@@ -563,19 +577,19 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 			return
 		}
 		last = f
-		reasons = append(reasons, route.ChannelName+": "+f.reason)
+		reasons = append(reasons, c.log.ChannelName+": "+f.reason)
 		if f.action == router.SkipChannel {
 			// 这个渠道只认原生客户端，同渠道其他 key 也会被同样的检查挡住：整条渠道跳过。
 			// 不占重试次数——是客户端类型不匹配，不是渠道故障。
 			skip[route.ChannelID] = true
-			slog.Warn("桥接请求被渠道拒绝，换下一个", "request_id", c.log.RequestID, "channel", route.ChannelName, "reason", f.reason)
+			slog.Warn("桥接请求被渠道拒绝，换下一个", "request_id", c.log.RequestID, "channel", c.log.ChannelName, "reason", f.reason)
 			continue
 		}
 		c.log.FailedChannelIDs = append(c.log.FailedChannelIDs, route.ChannelID)
 		c.log.FailedKeyIDs = append(c.log.FailedKeyIDs, route.KeyID)
 		if f.action == router.RetryKey {
 			keysTried[route.ChannelID]++
-			slog.Warn("key 失败，换下一把", "request_id", c.log.RequestID, "channel", route.ChannelName, "key_id", route.KeyID, "reason", f.reason)
+			slog.Warn("key 失败，换下一把", "request_id", c.log.RequestID, "channel", c.log.ChannelName, "key_id", route.KeyID, "reason", f.reason)
 			continue
 		}
 		chFails++
@@ -584,14 +598,14 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 		}
 		if !otherChannel(usable[i+1:], route.ChannelID) {
 			// 没有别的渠道可换：等一下同渠道（同一把 key）再试，偶发的 524、抖动常常过一下就好
-			slog.Warn("渠道失败，稍后同渠道再试", "request_id", c.log.RequestID, "channel", route.ChannelName, "reason", f.reason)
+			slog.Warn("渠道失败，稍后同渠道再试", "request_id", c.log.RequestID, "channel", c.log.ChannelName, "reason", f.reason)
 			select {
 			case <-r.Context().Done():
 				if c.tracker.Failed {
 					c.log.Status, c.log.Error = "upstream_error", f.reason
 					return
 				}
-				c.log.Status = "client_cancelled"
+				c.log.Status, c.log.CancelReason = "client_cancelled", "retry_wait"
 				return
 			case <-time.After(sameChannelRetryDelay):
 			}
@@ -599,7 +613,7 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 			continue
 		}
 		skip[route.ChannelID] = true
-		slog.Warn("渠道失败，换下一个", "request_id", c.log.RequestID, "channel", route.ChannelName, "reason", f.reason)
+		slog.Warn("渠道失败，换下一个", "request_id", c.log.RequestID, "channel", c.log.ChannelName, "reason", f.reason)
 	}
 	if last == nil {
 		c.reject(w, http.StatusServiceUnavailable, "没有可用的渠道，请稍后重试")
@@ -612,10 +626,14 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 
 // useRoute 切换到一个渠道，重置上一次尝试留下的状态。
 func (c *call) useRoute(route store.Route, attempt int) {
-	c.log.ChannelID, c.log.ChannelName, c.log.UpstreamModel, c.log.Prices = route.ChannelID, route.ChannelName, route.UpstreamModel, route.Prices
+	c.log.ChannelID, c.log.Prices = route.ChannelID, route.Prices
+	c.log.ChannelName = redactKeyText(route.ChannelName, route.APIKey)
+	c.log.UpstreamModel = redactKeyText(route.UpstreamModel, route.APIKey)
 	c.log.ChannelKeyID = route.KeyID
 	c.basePrices, c.rules = route.Prices, route.PriceRules
 	c.log.Attempts = attempt
+	c.log.UpstreamStartMS, c.log.UpstreamHeaderMS, c.upstreamStatus = 0, 0, 0
+	c.log.FirstByteMS, c.log.FirstContentMS = 0, 0
 	upstream := route.UpstreamProtocol
 	if upstream == "" {
 		upstream = c.proto
@@ -628,6 +646,30 @@ func (c *call) useRoute(route store.Route, attempt int) {
 	}
 	c.tracker = usage.NewTracker(upstream)
 	c.gotResp = false
+}
+
+func (c *call) recordAttempt(f *failure) {
+	if c.log.UpstreamStartMS == 0 || len(c.trace) >= store.MaxLogAttempts {
+		return
+	}
+	outcome, reason := c.log.Status, c.log.Error
+	switch {
+	case f != nil:
+		outcome, reason = "retry_channel", f.reason
+		if f.action == router.RetryKey {
+			outcome = "retry_key"
+		}
+	case outcome == "upstream_error" && c.upstreamStatus >= 400:
+		outcome = "return_error"
+	}
+	c.trace = append(c.trace, store.AttemptTrace{
+		Attempt: c.log.Attempts, ChannelID: c.log.ChannelID, ChannelName: c.log.ChannelName,
+		ChannelKeyID: c.log.ChannelKeyID, UpstreamModel: c.log.UpstreamModel, Protocol: string(c.log.UpstreamProtocol),
+		StartMS: c.log.UpstreamStartMS, HeaderMS: c.log.UpstreamHeaderMS,
+		FirstByteMS: c.log.FirstByteMS, FirstContentMS: c.log.FirstContentMS,
+		DurationMS: max(int(time.Since(c.start).Milliseconds())-c.log.UpstreamStartMS, 0),
+		HTTPStatus: c.upstreamStatus, Outcome: outcome, Reason: truncate(reason, 200-len("…")),
+	})
 }
 
 func logDiagnostics(items []bridge.Diagnostic) json.RawMessage {
@@ -727,7 +769,6 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 	}
 	timer := time.AfterFunc(timeout, cancel)
 	c.log.UpstreamStartMS = max(int(time.Since(c.start).Milliseconds()), 1) // 换渠道时以最后一次为准
-	c.log.UpstreamHeaderMS = 0
 	client := h.clientFor(route.ProxyURL)
 	if route.Template == openCodeTemplate {
 		client = h.openCodeClientFor(route.ProxyURL)
@@ -740,7 +781,7 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 	}
 	if err != nil {
 		if r.Context().Err() != nil {
-			c.log.Status = "client_cancelled"
+			c.log.Status, c.log.CancelReason = "client_cancelled", "before_header"
 			return nil
 		}
 		h.Health.Record(route.ChannelID, router.Failure)
@@ -751,12 +792,13 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 		return &failure{status: http.StatusBadGateway, reason: reason, msg: "上游暂时连不上，已经试过所有可用渠道，请稍后重试"}
 	}
 	defer resp.Body.Close()
+	c.upstreamStatus = resp.StatusCode
+	c.log.UpstreamHeaderMS = max(int(time.Since(c.start).Milliseconds()), 1)
 	for _, values := range resp.Header {
 		for i, value := range values {
 			values[i] = redactKeyText(value, route.APIKey)
 		}
 	}
-	c.log.UpstreamHeaderMS = max(int(time.Since(c.start).Milliseconds()), 1)
 
 	if resp.StatusCode >= 400 {
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -799,7 +841,7 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		if openCode != nil {
 			if !req.stream {
-				openCode.tracker = c.tracker
+				openCode.observe = c.observeEvent
 				if err := h.collectOpenCodeChat(resp, openCode); err != nil {
 					if r.Context().Err() != nil && !c.tracker.Failed {
 						c.log.Status = "client_cancelled"
@@ -831,7 +873,7 @@ func (h *Handler) relayBody(w http.ResponseWriter, r *http.Request, c *call, rou
 		h.Health.Record(route.ChannelID, router.Failure)
 		return &failure{status: http.StatusBadGateway, reason: "读取响应失败: " + redactKeyText(err.Error(), route.APIKey), msg: "读取上游响应失败，请稍后重试"}
 	}
-	c.tracker.ObserveBody(body)
+	c.observeBody(body)
 	if !c.tracker.Success() {
 		h.Health.Record(route.ChannelID, router.Failure)
 		return &failure{status: http.StatusBadGateway, reason: "无效的 " + string(c.proto) + " 响应", msg: "上游没有返回有效结果，请稍后重试"}
@@ -842,7 +884,7 @@ func (h *Handler) relayBody(w http.ResponseWriter, r *http.Request, c *call, rou
 	c.log.HTTPStatus = resp.StatusCode
 	w.WriteHeader(resp.StatusCode)
 	if _, err := w.Write(body); err != nil {
-		c.log.Status = "client_cancelled"
+		c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 		return nil
 	}
 	c.markFirstByte()
@@ -868,7 +910,7 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 		if err != nil {
 			break
 		}
-		c.tracker.ObserveEvent(ev.Data)
+		c.observeEvent(ev.Data)
 		if openCode != nil && !c.tracker.Failed {
 			if checkErr := openCode.sanitizeEvent(ev.Data); checkErr != nil {
 				c.tracker.Failed = true
@@ -908,7 +950,7 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 			if c.tracker.Failed {
 				break
 			}
-			c.log.Status = "client_cancelled"
+			c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 			return nil
 		}
 		c.markFirstByte()
@@ -945,6 +987,26 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	return nil
 }
 
+func (c *call) observeEvent(data []byte) {
+	c.tracker.ObserveEvent(data)
+	if c.tracker.HasProgress {
+		c.markFirstContent()
+	}
+}
+
+func (c *call) observeBody(data []byte) {
+	c.tracker.ObserveBody(data)
+	if c.tracker.Success() {
+		c.markFirstContent()
+	}
+}
+
+func (c *call) markFirstContent() {
+	if c.log.FirstContentMS == 0 {
+		c.log.FirstContentMS = max(int(time.Since(c.start).Milliseconds()), 1)
+	}
+}
+
 func (c *call) markFirstByte() {
 	if c.log.FirstByteMS == 0 {
 		c.log.FirstByteMS = max(int(time.Since(c.start).Milliseconds()), 1)
@@ -956,12 +1018,28 @@ func (h *Handler) finish(reqCtx context.Context, c *call) {
 	if c.log.Status == "" {
 		c.log.Status = "upstream_error"
 	}
+	if c.log.Status == "client_cancelled" && c.log.CancelReason == "" {
+		switch {
+		case c.tracker.HasProgress:
+			c.log.CancelReason = "after_content"
+		case c.tracker.Seen():
+			c.log.CancelReason = "after_usage"
+		case c.gotResp:
+			c.log.CancelReason = "header_only"
+		default:
+			c.log.CancelReason = "before_upstream"
+		}
+	}
+	if len(c.trace) > 0 {
+		last := &c.trace[len(c.trace)-1]
+		if last.Attempt == c.log.Attempts && c.log.Status == "upstream_error" && last.Outcome != "return_error" {
+			last.Outcome = "upstream_error"
+		}
+		c.log.AttemptTrace, _ = json.Marshal(c.trace)
+	}
 	u, estimated := c.settledUsage()
 	c.log.InputTokens, c.log.CacheReadTokens, c.log.CacheWriteTokens = u.Input, u.CacheRead, u.CacheWrite
 	c.log.OutputTokens, c.log.ReasoningTokens, c.log.UsageEstimated = u.Output, u.Reasoning, estimated
-	if c.tracker.ResponseID != "" {
-		c.log.UpstreamResponseID = c.tracker.ResponseID
-	}
 	c.log.TotalMS = int(time.Since(c.start).Milliseconds())
 
 	// 计费规则（docs/decisions.md）：成功和用户断开要扣；上游出错、被拒绝不扣，用量照记
@@ -1006,6 +1084,18 @@ func (c *call) settledUsage() (usage.Usage, bool) {
 	u := c.tracker.Result()
 	if c.log.Status != "success" && c.log.Status != "client_cancelled" {
 		return u, false
+	}
+	if c.gotResp {
+		switch {
+		case !c.tracker.InputReported():
+			c.log.CacheStatus = "unknown"
+		case u.CacheRead > 0:
+			c.log.CacheStatus = "hit"
+		case c.tracker.CacheReadReported() || c.tracker.CacheWriteReported():
+			c.log.CacheStatus = "miss"
+		default:
+			c.log.CacheStatus = "unknown"
+		}
 	}
 	estimated := false
 	if !c.tracker.InputReported() {

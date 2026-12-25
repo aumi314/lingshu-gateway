@@ -85,7 +85,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 			return &failure{status: 502, reason: "读取 Messages JSON 失败", msg: "上游响应读取失败或超过大小限制"}
 		}
 		// 同一状态机处理不遵守 stream:true 的 JSON 上游；保留 JSON 字符串转义。
-		c.tracker.ObserveBody(raw)
+		c.observeBody(raw)
 		if !c.tracker.Success() {
 			h.Health.Record(route.ChannelID, router.Failure)
 			return &failure{status: 502, reason: "无效的 Messages 响应", msg: "上游没有返回有效结果，请稍后重试"}
@@ -131,7 +131,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 			break
 		}
 		if isStream {
-			c.tracker.ObserveEvent(ev.Data)
+			c.observeEvent(ev.Data)
 		}
 		if c.tracker.Failed {
 			streamErr = errors.New("上游在流中报告错误")
@@ -151,7 +151,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 		}
 		if len(events) > 0 {
 			if err := emit(events); err != nil {
-				c.log.Status = "client_cancelled"
+				c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 				return nil
 			}
 		}
@@ -168,7 +168,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 		if streamErr != nil && !errors.Is(streamErr, io.EOF) {
 			message = "Messages 转接失败: " + streamErr.Error()
 		}
-		message = string(redactKey([]byte(message), route.APIKey))
+		message = redactKeyText(message, route.APIKey)
 		h.Health.Record(route.ChannelID, router.Failure)
 		if !w.committed {
 			return &failure{status: 502, reason: message, msg: message}
@@ -207,7 +207,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 		w.WriteHeader(http.StatusOK)
 		for _, event := range events {
 			if err := h.writeEvent(w, fmt.Appendf(nil, "data: %s\n\n", event)); err != nil {
-				c.log.Status = "client_cancelled"
+				c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 				return nil
 			}
 		}
@@ -216,7 +216,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write(result); err != nil {
-			c.log.Status = "client_cancelled"
+			c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 			return nil
 		}
 		c.markFirstByte()

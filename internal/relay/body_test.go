@@ -129,7 +129,7 @@ func TestUploadBoundaryAndAbort(t *testing.T) {
 	w := httptest.NewRecorder()
 	e.handler.Serve(usage.Chat)(w, req)
 	l := e.waitLog(w.Header().Get("X-Lingshu-Request-Id"))
-	if l.Status != "client_cancelled" || l.HTTPStatus == 413 || w.Body.Len() != 0 || calls.Load() != 1 {
+	if l.Status != "client_cancelled" || l.CancelReason != "before_upstream" || l.HTTPStatus == 413 || w.Body.Len() != 0 || calls.Load() != 1 {
 		t.Fatalf("上传中止后日志或响应错误 %+v, calls=%d", l, calls.Load())
 	}
 	checkReleased(t, e.handler.bodies)
