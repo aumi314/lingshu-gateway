@@ -86,6 +86,16 @@ func copyUsageFields(dst map[string]*int64, prefix string, fields map[string]jso
 }
 
 func (u *probeUsage) finish(c *probe.Call, req probe.Request, effort string, start time.Time) {
+	// 老版指纹保留已有正文和结束原因的截断样本，尝试统计仍标为流中断。
+	if c.HTTPStatus == http.StatusOK && !u.Success() && (u.Failed || !u.HasResult || c.FinishReason == "" || c.Done) {
+		c.Done = false
+		if u.Failed || c.AttemptError == "" {
+			c.AttemptError = "upstream_error"
+		}
+		if c.Error == "" {
+			c.Error = "上游没有返回有效结果"
+		}
+	}
 	normalized := u.Result()
 	c.WireUsage = probe.AttemptUsage{Fields: u.fields, Input: normalized.Input,
 		CacheRead: normalized.CacheRead, CacheWrite: normalized.CacheWrite, Output: normalized.Output}

@@ -341,7 +341,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 	if ctx.Err() != nil && c.Error == "" && !c.Done {
 		c.Error = "超时或被取消"
 	}
-	if c.Error == "" && !c.Done && c.FinishReason == "" { // 同 ProbeChat：上游中途断开记成失败
+	if c.Error == "" && !tracker.Success() && !c.Done && c.FinishReason == "" { // 同 ProbeChat：上游中途断开记成失败
 		c.Error = "流没有正常结束（没有 response.completed）"
 	}
 	return c

@@ -121,41 +121,54 @@ func (h *Handler) Probe(ctx context.Context, ch *store.Channel, proto usage.Prot
 		}
 		tr.ObserveBody(b)
 		u := tr.Result()
-		res.OK, res.UsageReported = true, tr.Seen()
+		if !tr.Success() {
+			res.Error = "上游没有返回有效的决策结果"
+			return res
+		}
+		res.OK, res.UsageReported = true, tr.InputReported() && tr.OutputReported()
 		res.InputTokens, res.OutputTokens = u.Input, u.Output
 		return res
 	}
-	reader := usage.NewSSEReader(resp.Body)
-	defer reader.Close()
-	for {
-		ev, err := reader.Next()
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		body, err := readResponseBody(resp.Body)
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				res.Error = "读取流失败: " + err.Error()
-			}
-			break
+			res.Error = "读取响应失败"
 		}
-		if res.FirstByteMS == 0 {
-			res.FirstByteMS = max(int(time.Since(start).Milliseconds()), 1)
-		}
-		if openCode != nil {
-			if err := openCode.sanitizeEvent(ev.Data); err != nil {
-				res.Error = err.Error()
+		tr.ObserveBody(body)
+		res.FirstByteMS = max(int(time.Since(start).Milliseconds()), 1)
+	} else {
+		reader := usage.NewSSEReader(resp.Body)
+		defer reader.Close()
+		for {
+			ev, err := reader.Next()
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					res.Error = "读取流失败: " + err.Error()
+				}
 				break
 			}
+			if res.FirstByteMS == 0 {
+				res.FirstByteMS = max(int(time.Since(start).Milliseconds()), 1)
+			}
+			if openCode != nil {
+				if err := openCode.sanitizeEvent(ev.Data); err != nil {
+					res.Error = err.Error()
+					break
+				}
+			}
+			tr.ObserveEvent(ev.Data)
 		}
-		tr.ObserveEvent(ev.Data)
 	}
 	res.TotalMS = int(time.Since(start).Milliseconds())
 	u := tr.Result()
-	res.UsageReported = tr.Seen()
+	res.UsageReported = tr.InputReported() && tr.OutputReported()
 	res.InputTokens, res.OutputTokens = u.Input+u.CacheRead+u.CacheWrite, u.Output
 	switch {
 	case res.Error != "":
 	case tr.Failed:
 		res.Error = "上游在流中报告错误"
-	case !tr.Terminal:
-		res.Error = "流在正常结束前断开"
+	case !tr.Success():
+		res.Error = "上游没有返回完整有效的结果"
 	default:
 		res.OK = true
 	}

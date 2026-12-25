@@ -558,7 +558,7 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 			return // 已经给客户端写了响应（成功、不该重试的错误），或者用户已经断开
 		}
 		c.gotResp = false
-		if out.committed {
+		if out.committed || c.tracker.Failed && r.Context().Err() != nil {
 			c.log.Status, c.log.Error = "upstream_error", f.reason
 			return
 		}
@@ -587,6 +587,10 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 			slog.Warn("渠道失败，稍后同渠道再试", "request_id", c.log.RequestID, "channel", route.ChannelName, "reason", f.reason)
 			select {
 			case <-r.Context().Done():
+				if c.tracker.Failed {
+					c.log.Status, c.log.Error = "upstream_error", f.reason
+					return
+				}
 				c.log.Status = "client_cancelled"
 				return
 			case <-time.After(sameChannelRetryDelay):
@@ -619,6 +623,9 @@ func (c *call) useRoute(route store.Route, attempt int) {
 	c.log.UpstreamProtocol = upstream
 	c.log.UpstreamResponseID = ""
 	c.log.ConversionDiagnostics = nil
+	if upstream == usage.Responses && c.log.Operation == "compaction" {
+		upstream = usage.Compaction
+	}
 	c.tracker = usage.NewTracker(upstream)
 	c.gotResp = false
 }
@@ -792,8 +799,9 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		if openCode != nil {
 			if !req.stream {
+				openCode.tracker = c.tracker
 				if err := h.collectOpenCodeChat(resp, openCode); err != nil {
-					if r.Context().Err() != nil {
+					if r.Context().Err() != nil && !c.tracker.Failed {
 						c.log.Status = "client_cancelled"
 						return nil
 					}
@@ -824,9 +832,9 @@ func (h *Handler) relayBody(w http.ResponseWriter, r *http.Request, c *call, rou
 		return &failure{status: http.StatusBadGateway, reason: "读取响应失败: " + redactKeyText(err.Error(), route.APIKey), msg: "读取上游响应失败，请稍后重试"}
 	}
 	c.tracker.ObserveBody(body)
-	if c.proto == usage.SystemOne && !c.tracker.Terminal {
+	if !c.tracker.Success() {
 		h.Health.Record(route.ChannelID, router.Failure)
-		return &failure{status: http.StatusBadGateway, reason: "无效的 System One 响应", msg: "上游没有返回有效的决策结果，请稍后重试"}
+		return &failure{status: http.StatusBadGateway, reason: "无效的 " + string(c.proto) + " 响应", msg: "上游没有返回有效结果，请稍后重试"}
 	}
 	h.Health.Record(route.ChannelID, router.Success)
 	h.Keys.OK(route.KeyID)
@@ -850,74 +858,74 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	reader := h.upstreamStream(resp.Body)
 	defer reader.Close()
 
-	// 先读第一个事件再给客户端回响应头：上游一开口就报错或断开时，还能换渠道
-	first, err := reader.Next()
-	if err != nil {
-		if r.Context().Err() != nil {
+	// 首次实际写出前仍可换渠道，过滤掉的 usage 尾块不提交响应头。
+	var tidy responseToolTidy
+	var err error
+	committed := false
+	for {
+		var ev *usage.Event
+		ev, err = reader.Next()
+		if err != nil {
+			break
+		}
+		c.tracker.ObserveEvent(ev.Data)
+		if openCode != nil && !c.tracker.Failed {
+			if checkErr := openCode.sanitizeEvent(ev.Data); checkErr != nil {
+				c.tracker.Failed = true
+				ev.Data, _ = json.Marshal(map[string]any{"error": map[string]string{"type": "upstream_error", "message": checkErr.Error()}})
+				ev.Raw = fmt.Appendf(nil, "data: %s\n\n", ev.Data)
+			}
+		}
+		if injected && !c.tracker.Failed && usage.IsUsageOnlyChatChunk(ev.Data) {
+			continue
+		}
+		if c.tracker.InvalidTerminal {
+			if !committed {
+				h.Health.Record(route.ChannelID, router.Failure)
+				return &failure{status: http.StatusBadGateway, reason: "上游返回无效终态", msg: "上游没有返回有效结果，请稍后重试"}
+			}
+			ev.Raw = []byte(`data: {"type":"error","error":{"type":"upstream_error","message":"上游没有返回有效结果，请稍后重试"}}` + "\n\n")
+		}
+		if !committed {
+			if c.tracker.Failed {
+				h.Health.Record(route.ChannelID, router.Failure)
+				return &failure{status: http.StatusBadGateway, header: resp.Header.Clone(), body: redactKey(ev.Raw, route.APIKey), reason: "流的第一个事件就是错误: " + truncate(string(redactKey(ev.Data, route.APIKey)), 200)}
+			}
+			copyResponseHeaders(w.Header(), resp.Header)
+			c.log.HTTPStatus = resp.StatusCode
+			w.WriteHeader(resp.StatusCode)
+			committed = true
+		}
+		raw := ev.Raw
+		if c.proto == usage.Responses && !c.tracker.Failed && c.log.Operation != "compaction" {
+			raw = tidy.forward(ev)
+		}
+		if err = h.writeEvent(w, redactKey(raw, route.APIKey)); err != nil {
+			if c.tracker.Failed {
+				break
+			}
 			c.log.Status = "client_cancelled"
 			return nil
 		}
+		c.markFirstByte()
+		if c.tracker.Failed {
+			break
+		}
+	}
+	switch {
+	case c.tracker.Failed:
+		c.log.Status, c.log.Error = "upstream_error", "上游在流中报告错误"
+	case r.Context().Err() != nil:
+		c.log.Status = "client_cancelled"
+	case !committed:
 		h.Health.Record(route.ChannelID, router.Failure)
 		reason := "返回内容前断开"
 		if errors.Is(err, errStreamIdle) || errors.Is(err, usage.ErrSSEEventTooLarge) {
 			reason = err.Error()
 		}
 		return &failure{status: http.StatusBadGateway, reason: reason, msg: "上游在返回内容前断开了连接，请稍后重试"}
-	}
-	c.tracker.ObserveEvent(first.Data)
-	if c.tracker.Failed {
-		h.Health.Record(route.ChannelID, router.Failure)
-		return &failure{status: resp.StatusCode, header: resp.Header.Clone(), body: redactKey(first.Raw, route.APIKey),
-			reason: "流的第一个事件就是错误: " + truncate(string(redactKey(first.Data, route.APIKey)), 200)}
-	}
-	if openCode != nil {
-		if err := openCode.sanitizeEvent(first.Data); err != nil {
-			return &failure{status: http.StatusBadGateway, reason: err.Error(), msg: err.Error()}
-		}
-	}
-
-	copyResponseHeaders(w.Header(), resp.Header)
-	c.log.HTTPStatus = resp.StatusCode
-	w.WriteHeader(resp.StatusCode)
-
-	ev := first
-	for {
-		if !(injected && usage.IsUsageOnlyChatChunk(ev.Data)) { // 客户端没要 usage、是网关替它要的，不转发
-			ev.Raw = redactKey(ev.Raw, route.APIKey)
-			if err := h.writeEvent(w, ev.Raw); err != nil {
-				c.log.Status = "client_cancelled"
-				return nil
-			}
-			c.markFirstByte()
-		}
-
-		ev, err = reader.Next()
-		if err != nil {
-			break
-		}
-		c.tracker.ObserveEvent(ev.Data)
-		if openCode != nil {
-			if checkErr := openCode.sanitizeEvent(ev.Data); checkErr != nil {
-				c.tracker.Failed = true
-				// 已发出首字后不能重试；显式错误事件让客户端知道工具调用失败。
-				b, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "upstream_error", "message": checkErr.Error()}})
-				if err := h.writeEvent(w, fmt.Appendf(nil, "data: %s\n\n", b)); err != nil {
-					c.log.Status = "client_cancelled"
-					return nil
-				}
-				err = checkErr
-				break
-			}
-		}
-	}
-
-	switch {
-	case r.Context().Err() != nil:
-		c.log.Status = "client_cancelled"
-	case errors.Is(err, io.EOF) && c.tracker.Terminal && !c.tracker.Failed:
+	case errors.Is(err, io.EOF) && c.tracker.Success():
 		c.log.Status = "success"
-	case errors.Is(err, io.EOF) && c.tracker.Failed:
-		c.log.Status, c.log.Error = "upstream_error", "上游在流中报告错误"
 	case errors.Is(err, io.EOF):
 		c.log.Status, c.log.Error = "upstream_error", "上游流在正常结束前断开"
 	default:
@@ -988,29 +996,33 @@ func (h *Handler) finish(reqCtx context.Context, c *call) {
 
 // settledUsage 决定用哪份用量计费，返回是否用了估算值。
 func (c *call) settledUsage() (usage.Usage, bool) {
-	u := c.tracker.Result()
-	switch c.log.Status {
-	case "success":
-		if c.tracker.Seen() {
-			return u, false
-		}
-		// 上游正常结束却没给 usage：全部估算
-		return usage.Usage{Input: usage.EstimateRequest(c.body), Output: c.tracker.EstimatedOutput()}, true
-	case "client_cancelled":
-		if !c.gotResp {
-			return usage.Usage{}, false // 上游还没开始处理用户就走了，不扣
-		}
-		// 用户中途断开：上游给的用量可能不全（阿里 message_start 的输入数就不准），取上游值和估算值里大的
-		estimated := false
-		if est := usage.EstimateRequest(c.body); est > u.Input+u.CacheRead+u.CacheWrite {
-			u.Input, estimated = est-u.CacheRead-u.CacheWrite, true
-		}
-		if est := c.tracker.EstimatedOutput(); est > u.Output {
-			u.Output, estimated = est, true
-		}
-		return u, estimated
+	if c.log.Status == "client_cancelled" && !c.gotResp {
+		return usage.Usage{}, false
 	}
-	return u, false
+	u := c.tracker.Result()
+	if c.log.Status != "success" && c.log.Status != "client_cancelled" {
+		return u, false
+	}
+	estimated := false
+	if !c.tracker.InputReported() {
+		u.Input, estimated = usage.EstimateRequest(c.body), true
+		if c.log.Status == "client_cancelled" && !c.tracker.Seen() && !c.tracker.HasProgress {
+			slog.Info("收到响应头后取消", "cancel_stage", "header_only", "request_id", c.log.RequestID, "channel", c.log.ChannelName, "model", c.log.Model, "estimated_input", u.Input)
+		}
+	}
+	if !c.tracker.OutputReported() && (c.log.Status == "success" || c.tracker.HasProgress) {
+		u.Output, estimated = c.tracker.EstimatedOutput(), true
+	}
+	// 缓存占实报输入至少 3/4，估算量至多为实报的 5/6。只告警，保留原始账单。
+	if c.log.UpstreamProtocol == usage.Messages {
+		cache := u.CacheRead + u.CacheWrite
+		if cache > 0 && u.Input >= cache && cache >= u.Input-u.Input/4 {
+			if est := usage.EstimateRequest(c.body); est > 0 && (est*6+4)/5 <= u.Input {
+				slog.Warn("疑似上游重复计入缓存", "request_id", c.log.RequestID, "channel", c.log.ChannelName, "model", c.log.Model, "input", u.Input, "cache_read", u.CacheRead, "cache_write", u.CacheWrite, "estimated_input", est)
+			}
+		}
+	}
+	return u, estimated
 }
 
 const minRedactedKeyLength = 4

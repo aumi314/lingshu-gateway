@@ -36,7 +36,7 @@ func EstimateRequest(body []byte) int64 {
 
 // 流里承载生成内容的字段：正文、推理、工具调用参数。
 var outputKeys = map[string]bool{
-	"content": true, "text": true, "reasoning_content": true, "thinking": true,
+	"content": true, "text": true, "reasoning_content": true, "reasoning": true, "thinking": true,
 	"partial_json": true, "arguments": true, "delta": true, "refusal": true,
 }
 

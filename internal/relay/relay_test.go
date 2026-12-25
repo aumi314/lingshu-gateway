@@ -1122,7 +1122,7 @@ func TestRecentMaxCostFailureUsesFormula(t *testing.T) {
 		if err != nil || !held.Equal(want) {
 			t.Errorf("实际冻结 %s，期望 %s: %v", held, want, err)
 		}
-		io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
+		io.WriteString(w, `{"choices":[{"message":{"content":""}}],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
 	}
 	resp := e.post("/v1/chat/completions", body, nil)
 	resp.Body.Close()
