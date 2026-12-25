@@ -20,6 +20,7 @@ import {
   Typography,
 } from 'antd'
 import { CheckCircleFilled, CloseCircleFilled, DeleteOutlined, PlusOutlined, WarningFilled } from '@ant-design/icons'
+import dayjs from 'dayjs'
 import { del, get, post, put, type Channel, type ChannelTemplate, type Group, type Model, type ProbeResult } from '../../api'
 import { useApp } from '../../app'
 import { rowEditing } from '../../rowEditing'
@@ -549,6 +550,19 @@ export default function Channels() {
                   return (
                     <Tooltip title={t(`${c.keys.filter((k) => k.enabled).length} 把启用${bad ? `，${bad} 把冷却中或失效` : ''}`, `${c.keys.filter((k) => k.enabled).length} enabled${bad ? `, ${bad} cooling or invalid` : ''}`)}>
                       <Tag color={invalid ? 'red' : bad ? 'orange' : undefined}>{t(`${c.keys.length} 把 key`, `${c.keys.length} keys`)}</Tag>
+                    </Tooltip>
+                  )
+                })()}
+                {c.keys.length === 1 && c.keys[0].enabled && c.keys[0].status && c.keys[0].status.state !== 'ok' && (() => {
+                  const st = c.keys[0].status!
+                  const invalid = st.state === 'invalid'
+                  const tip = [
+                    st.until ? t(`预计 ${dayjs(st.until).format('HH:mm:ss')} 恢复`, `Resumes at ${dayjs(st.until).format('HH:mm:ss')}`) : '',
+                    st.reason || '',
+                  ].filter(Boolean).join(' · ')
+                  return (
+                    <Tooltip title={tip || undefined}>
+                      <Tag color={invalid ? 'red' : 'orange'}>{invalid ? t('Key 失效', 'Key invalid') : t('Key 冷却中', 'Key cooling')}</Tag>
                     </Tooltip>
                   )
                 })()}

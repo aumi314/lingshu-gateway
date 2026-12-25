@@ -20,10 +20,10 @@ const fs = require('node:fs')
       const page = await browser.newPage({ viewport: admin ? { width: 1440, height: 1050 } : { width: 390, height: 844 } })
       const user = { id: 2, username: 'member-fixture', role: admin ? 'admin' : 'user', balance: '8', preferences: { language: en ? 'en' : 'zh', theme: 'dark' }, enabled: true, user_group_ids: [], created_at: new Date().toISOString() }
       const common = { id: 1, user_id: 2, username: user.username, created_at: new Date().toISOString(), status: 'success', operator: '', note: '' }
-      const request = { ...common, type: 'request', event_key: 'request:1', request_id: 'req-fixture', key_name: 'fixture-key', model: 'fixture-model', upstream_model: admin ? 'upstream-fixture' : '', channel_name: admin ? 'fixture-channel' : '', group_name: 'fixture-group', group_ratio: '1', protocol: 'chat', stream: false, error: '', http_status: 200, input_tokens: 100, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 20, reasoning_tokens: 0, cost: '0.25', balance_delta: '-0.25', attempts: 1, first_byte_ms: 100, total_ms: 200, input_price: '1', output_price: '2', price_rule: '', client_ip: '203.0.113.9' }
+      const request = { ...common, type: 'request', event_key: 'request:1', request_id: 'req-fixture', key_name: 'fixture-key', model: 'fixture-model', upstream_model: admin ? 'upstream-fixture' : '', channel_name: admin ? 'fixture-channel' : '', group_name: 'fixture-group', group_ratio: '1', protocol: 'chat', stream: false, error: '', http_status: 200, input_tokens: 100, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 20, reasoning_tokens: 0, cost: '0.25', balance_delta: '-0.25', attempts: 1, first_byte_ms: 100, first_content_ms: 0, cache_status: 'miss', cancel_reason: '', total_ms: 200, input_price: '1', output_price: '2', price_rule: '', client_ip: '203.0.113.9' }
       // 流式：输入 100 + 缓存读 300 → 命中 75%；可见输出 200 − 推理 100 ÷（3.7s − 1.7s）→ 50 tok/s
-      // 耗时拆分：读体 0.6s，0.7s 时发给上游 → 网关处理 0.1s、首字 1.0s、转发 3.0s
-      const streamed = { ...request, id: 3, event_key: 'request:3', request_id: 'req-stream', model: 'stream-model', stream: true, cache_read_tokens: 300, output_tokens: 200, reasoning_tokens: 100, first_byte_ms: 1700, total_ms: 3700, read_ms: 600, upstream_start_ms: 700, reasoning_effort: 'high' }
+      // 耗时拆分：读体 0.6s，0.7s 时发给上游 → 网关处理 0.1s、首字 1.0s、首内容 1.2s、转发 3.0s
+      const streamed = { ...request, id: 3, event_key: 'request:3', request_id: 'req-stream', model: 'stream-model', stream: true, cache_read_tokens: 300, output_tokens: 200, reasoning_tokens: 100, first_byte_ms: 1700, first_content_ms: 1900, cache_status: 'hit', attempt_trace: admin ? [{ attempt: 1, channel_id: 9, channel_name: 'backup-channel', channel_key_id: 21, start_ms: 650, duration_ms: 40, http_status: 429, outcome: 'retry_key', reason: 'HTTP 429 rate limited' }, { attempt: 2, channel_id: 7, channel_name: 'fixture-channel', channel_key_id: 22, start_ms: 700, first_content_ms: 1900, duration_ms: 3000, http_status: 200, outcome: 'success' }] : undefined, total_ms: 3700, read_ms: 600, upstream_start_ms: 700, reasoning_effort: 'high' }
       // 上游攒好整段一次发出：首字后 0.05s 就结束，测不出速度
       const burst = { ...request, id: 4, event_key: 'request:4', request_id: 'req-burst', model: 'burst-model', stream: true, output_tokens: 300, first_byte_ms: 2000, total_ms: 2050 }
       const op = { created_at: common.created_at, user_id: 2, target_id: '2', target_name: 'member-fixture', note: '' }
@@ -32,7 +32,7 @@ const fs = require('node:fs')
       const topupStart = { ...op, id: 5, actor_id: 2, actor: 'member-fixture', action: 'topup.create', target_type: 'topup', target_id: 'order-pending-fixture', target_name: 'order-pending-fixture', changes: [{ field: 'credit_usd', to: '2' }, { field: 'pay_amount', to: '13.4 CNY' }, { field: 'provider', to: 'epay' }, { field: 'method', to: 'alipay' }], order: { id: 'order-pending-fixture', provider: 'epay', method: 'alipay', currency: 'CNY', amount: '13.40', tax: '0', total: '0', completed_at: null, status: 'pending' } }
       const adjustment = { ...op, id: 2, actor_id: 1, actor: 'admin-fixture', action: 'balance.adjust', target_type: 'balance', changes: [{ field: 'balance', from: '6', to: '5.5' }], note: 'manual fixture', amount: '-0.5' }
       const channelOp = { ...op, id: 3, actor_id: 1, actor: 'admin-fixture', user_id: null, action: 'channel.update', target_type: 'channel', target_id: '7', target_name: 'channel-fixture', changes: [{ field: 'api_key', secret: true }, { field: 'enabled', from: true, to: false }] }
-      const summary = { requests: 2, failed: 0, cost: '0.5', input_tokens: 500, cache_read_tokens: 300, output_tokens: 220, topup_total: '1', adjustment_net: '-0.5', peak_rpm: 3, peak_rpm_at: '2026-11-07T04:00:00Z', peak_tpm: 12345, peak_tpm_at: '2026-11-07T04:05:00Z', median_first_token_ms: 1500, median_total_ms: 9200 }
+      const summary = { requests: 2, success_requests: 2, failed: 0, cost: '0.5', input_tokens: 500, cache_read_tokens: 300, cache_known_requests: 2, cache_known_read_tokens: 300, cache_known_input_tokens: 500, output_tokens: 220, topup_total: '1', adjustment_net: '-0.5', peak_rpm: 3, peak_rpm_at: '2026-11-07T04:00:00Z', peak_tpm: 12345, peak_tpm_at: '2026-11-07T04:05:00Z', median_first_token_ms: 1500, median_first_content_ms: 1500, median_total_ms: 9200 }
       let hold = false
       let fail = false
       let emptyBalance = false
@@ -43,6 +43,7 @@ const fs = require('node:fs')
         const json = (body, status = 200) => route.fulfill({ json: body, status })
         if (url.pathname === '/api/me') return json({ user, cny_per_usd: '6.7' })
         if (url.pathname === '/api/admin/users') return json([user])
+        if (url.pathname === '/api/admin/channels') return json([{ id: 7, name: 'fixture-channel' }])
         if (!url.pathname.endsWith('/logs')) return json({})
         queries.push(url.searchParams)
         if (fail) return json({ error: 'fixture load error' }, 500)
@@ -92,8 +93,12 @@ const fs = require('node:fs')
       await page.locator('.ant-drawer-close').click()
       await page.getByText('stream-model', { exact: true }).click()
       const drawer = page.locator('.ant-drawer')
-      for (const [label, value] of [['读体', '0.60s'], ['网关处理', '0.10s'], ['首字', '1.00s'], ['转发', '3.00s'], ['总耗时', '3.70s']]) {
+      for (const [label, value] of [['读体', '0.60s'], ['网关处理', '0.10s'], ['首字', '1.00s'], ['首内容', '1.20s'], ['转发', '3.00s'], ['总耗时', '3.70s']]) {
         if (!en) assert.ok((await drawer.locator('tr').filter({ has: page.getByText(label, { exact: true }) }).innerText()).includes(value), label)
+      }
+      if (admin) {
+        await drawer.getByText('尝试轨迹', { exact: true }).waitFor()
+        await drawer.getByText(/backup-channel/).waitFor()
       }
       await page.locator('.ant-drawer-close').click()
 
@@ -105,6 +110,14 @@ const fs = require('node:fs')
       const statusSelect = page.locator('.ant-select').filter({ has: page.getByText(text('全部状态', 'All statuses'), { exact: true }) })
       // 窄屏时筛选行会换行，用 DOM 顺序判断按钮就跟在状态筛选后面
       assert.equal(await statusSelect.evaluate((el) => el.nextElementSibling?.tagName), 'BUTTON', '刷新按钮要紧跟在状态筛选后面')
+      if (admin) {
+        const channelSelect = page.locator('.ant-select').filter({ has: page.getByText('全部渠道', { exact: true }) })
+        await channelSelect.locator('input[role="combobox"]').click()
+        await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: 'fixture-channel' }).click()
+        await page.keyboard.press('Escape')
+        for (let i = 0; i < 100 && queries.at(-1).get('channel_id') !== '7'; i++) await page.waitForTimeout(30)
+        assert.equal(queries.at(-1).get('channel_id'), '7')
+      }
       const modelSelect = page.locator('.ant-select').filter({ has: page.getByText(text('全部模型', 'All models'), { exact: true }) })
       await modelSelect.locator('input[role="combobox"]').click()
       await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: 'fixture-model' }).click()
@@ -123,6 +136,7 @@ const fs = require('node:fs')
       const now = queries.at(-1)
       assert.equal(now.get('status'), 'success', '刷新保留状态筛选')
       assert.equal(now.get('model'), 'fixture-model', '刷新保留模型筛选')
+      if (admin) assert.equal(now.get('channel_id'), '7', '刷新保留渠道筛选')
       assert.equal(now.get('from'), last.get('from'), '刷新保留时间范围')
       assert.equal(now.get('to'), last.get('to'), '刷新保留时间范围')
       assert.equal(now.get('page'), last.get('page'), '刷新保留页码')
