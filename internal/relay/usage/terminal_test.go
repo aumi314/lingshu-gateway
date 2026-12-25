@@ -41,6 +41,8 @@ func TestProtocolStreamTerminals(t *testing.T) {
 	}{
 		{Chat, false, []string{"[DONE]"}},
 		{Chat, false, []string{`{"choices":[],"usage":{"prompt_tokens":12}}`, "[DONE]"}},
+		{Chat, false, []string{`{"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`, "[DONE]"}},
+		{Chat, true, []string{`{"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`, `{"choices":[{"index":0,"delta":{"content":"a"}}]}`, "[DONE]"}},
 		{Chat, false, []string{`{"choices":[{"delta":{"content":"hi"}}]}`, `{"error":{"message":"bad"}}`, "[DONE]"}},
 		{Chat, true, []string{`{"choices":[{"delta":{"tool_calls":[{}]}}]}`, "[DONE]"}},
 		{Chat, true, []string{`{"choices":[{"finish_reason":"stop"}]}`, "[DONE]"}},

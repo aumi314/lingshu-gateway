@@ -884,7 +884,11 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 				h.Health.Record(route.ChannelID, router.Failure)
 				return &failure{status: http.StatusBadGateway, reason: "上游返回无效终态", msg: "上游没有返回有效结果，请稍后重试"}
 			}
-			ev.Raw = []byte(`data: {"type":"error","error":{"type":"upstream_error","message":"上游没有返回有效结果，请稍后重试"}}` + "\n\n")
+			if c.proto == usage.Messages {
+				ev.Raw = []byte("event: error\n" + `data: {"type":"error","error":{"type":"api_error","message":"上游没有返回有效结果，请稍后重试"}}` + "\n\n")
+			} else {
+				ev.Raw = []byte(`data: {"type":"error","error":{"type":"upstream_error","message":"上游没有返回有效结果，请稍后重试"}}` + "\n\n")
+			}
 		}
 		if !committed {
 			if c.tracker.Failed {

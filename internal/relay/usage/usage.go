@@ -236,7 +236,7 @@ type choice struct {
 
 func (t *Tracker) choices(choices []choice) {
 	for _, c := range choices {
-		if c.Message != nil || c.Delta != nil || c.FinishReason != "" {
+		if c.Message != nil || c.FinishReason != "" {
 			t.HasResult = true
 		}
 		if c.Message != nil && len(c.Message.ToolCalls) > 0 || c.Delta != nil && len(c.Delta.ToolCalls) > 0 {
