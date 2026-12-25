@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aumi314/lingshu/internal/relay/usage"
 	"github.com/aumi314/lingshu/internal/store"
 	"github.com/coder/websocket"
 )
@@ -603,5 +604,38 @@ func TestWSGenerationPanicReleasesSession(t *testing.T) {
 	s.onFrame(t.Context(), []byte(`{"type":"response.create","model":"ok"}`))
 	if got := conn.waitEvents(t, 2)[1]; got["type"] != "response.completed" {
 		t.Fatalf("下一轮失败: %v", got)
+	}
+}
+
+func TestWSOnlyLocalWarmupSkipsLookup(t *testing.T) {
+	e := newEnv(t)
+	e.upstream = func(w http.ResponseWriter, r *http.Request) {
+		sse(w, `{"type":"response.completed","response":{"id":"resp_lingshu_real","output":[]}}`)
+	}
+	conn := &fakeWSConn{}
+	s := newWSTestSession(conn)
+	s.upgrade.Header.Set("Authorization", "Bearer "+e.key)
+	s.userID = 1
+	s.auth = func(w http.ResponseWriter, r *http.Request) (*store.KeyOwner, bool) {
+		return e.handler.authenticate(w, r, usage.Responses)
+	}
+	s.handle = e.handler.Serve(usage.Responses)
+	s.onFrame(t.Context(), []byte(`{"type":"response.create","model":"std-chat","generate":false}`))
+	id := conn.waitEvents(t, 2)[1]["response"].(map[string]any)["id"].(string)
+	follow := func(id string) {
+		s.onFrame(t.Context(), []byte(`{"type":"response.create","model":"std-chat","input":"hi","previous_response_id":"`+id+`"}`))
+	}
+	follow(id)
+	if ev := conn.waitEvents(t, 3)[2]; ev["type"] != "response.completed" {
+		t.Fatalf("预热续接失败 %v", ev)
+	}
+	e.exec(`UPDATE request_logs SET channel_key_id=NULL WHERE upstream_response_id='resp_lingshu_real'`)
+	follow("resp_lingshu_real")
+	if ev := conn.waitEvents(t, 4)[3]; ev["type"] != "error" || !strings.Contains(ev["message"].(string), "新对话") {
+		t.Fatalf("普通响应误获预热豁免 %v", ev)
+	}
+	follow("resp_lingshu_fake")
+	if ev := conn.waitEvents(t, 5)[4]; ev["code"] != wsErrorCodePreviousResponseNotFound {
+		t.Fatalf("伪造前缀 %v", ev)
 	}
 }

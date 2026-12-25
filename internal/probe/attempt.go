@@ -87,6 +87,8 @@ func hasAnswerContent(req Request, c Call) bool {
 func attemptError(c Call, missingContent bool) string {
 	msg := strings.ToLower(c.Error)
 	switch {
+	case policyBlocked(c):
+		return "blocked"
 	case quotaError(c, msg):
 		return "quota"
 	case c.HTTPStatus == 529 || c.HTTPStatus == http.StatusServiceUnavailable || strings.Contains(msg, "overloaded"):
@@ -95,8 +97,6 @@ func attemptError(c Call, missingContent bool) string {
 		return "rate_limit"
 	case gatewayError(c):
 		return "timeout"
-	case c.HTTPStatus == http.StatusForbidden && strings.Contains(msg, "policy_blocked"):
-		return "blocked"
 	case c.HTTPStatus == http.StatusForbidden || c.HTTPStatus == http.StatusUnauthorized || c.FinishReason == "refusal" || c.FinishReason == "content_filter":
 		return "refused"
 	case c.HTTPStatus == http.StatusRequestTimeout:

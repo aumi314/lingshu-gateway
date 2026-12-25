@@ -84,6 +84,29 @@ func (s *upstreamStream) Next() (*usage.Event, error) {
 	return ev, nil
 }
 
+// attemptWriter 记录第一次提交。即便写入或 Flush 报错，也不能重放请求。
+type attemptWriter struct {
+	http.ResponseWriter
+	committed bool
+}
+
+func (w *attemptWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *attemptWriter) WriteHeader(status int) {
+	w.committed = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *attemptWriter) Write(data []byte) (int, error) {
+	w.committed = true
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *attemptWriter) FlushError() error {
+	w.committed = true
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 func (h *Handler) writeEvent(w http.ResponseWriter, data []byte) error {
 	rc := http.NewResponseController(w)
 	rc.SetWriteDeadline(time.Now().Add(h.streamWrite))

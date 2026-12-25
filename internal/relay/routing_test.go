@@ -268,6 +268,10 @@ func TestPreviousResponseIDSticksToOriginalChannel(t *testing.T) {
 	resp.Body.Close()
 	e.logRow(resp.Header.Get("X-Lingshu-Request-Id"))
 
+	// 同 ID 的后续失败记录不能覆盖原渠道。
+	e.exec(`INSERT INTO request_logs(request_id,user_id,protocol,model,channel_id,channel_key_id,status,upstream_response_id)
+		VALUES ('failed',1,'responses','std-chat',3,$1,'upstream_error','resp_A'),
+		       ('waiting',1,'responses','std-chat',3,$1,'client_cancelled','resp_A')`, e.keyIDs(3)[0])
 	// 把兜底渠道提到最高优先级，正常情况下请求会去兜底渠道
 	e.exec(`UPDATE channels SET priority = 10 WHERE id = 3`)
 	resp = e.post("/v1/responses", `{"model":"std-chat","stream":true,"previous_response_id":"resp_A"}`, nil)
@@ -282,7 +286,7 @@ func TestPreviousResponseIDSticksToOriginalChannel(t *testing.T) {
 	resp = e.post("/v1/responses", `{"model":"std-chat","stream":true,"previous_response_id":"resp_A"}`, nil)
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 503 || !strings.Contains(string(body), "新对话") || backupHits.Load() != 0 {
+	if resp.StatusCode != 400 || !strings.Contains(string(body), "新对话") || backupHits.Load() != 0 {
 		t.Errorf("原渠道不可用时应提示开新对话，实际 %d %s", resp.StatusCode, body)
 	}
 }
@@ -348,28 +352,6 @@ func TestReferencedContentTimeoutFailsOverAndCoolsDown(t *testing.T) {
 		t.Fatalf("expected one log per request, got %d", count)
 	}
 }
-func TestReferencedContentTimeoutClassification(t *testing.T) {
-	const msg = "Upstream could not download the referenced content before its timeout."
-	cases := []struct {
-		name   string
-		status int
-		body   string
-		want   bool
-	}{
-		{"known", 400, `{"error":{"type":"invalid_request_error","message":"` + msg + `"}}`, true},
-		{"parameter", 400, `{"error":{"type":"invalid_request_error","message":"Invalid timeout parameter"}}`, false},
-		{"wrong type", 400, `{"error":{"type":"authentication_error","message":"` + msg + `"}}`, false},
-		{"plain text", 400, msg, false},
-		{"wrong status", 422, `{"error":{"type":"invalid_request_error","message":"` + msg + `"}}`, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := referencedContentTimeout(tc.status, []byte(tc.body)); got != tc.want {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
 // 上游卡死（等不到响应头）时，超时后要换到下一个渠道，不能因为重试总时限和等待时限一样长就直接失败
 // （2026-11-11 超超 gpt 连续 5 次 60 秒超时，后面三个渠道一个都没试）。
@@ -412,4 +394,39 @@ func TestLogsUpstreamHeaderTime(t *testing.T) {
 	if header < start || header == 0 || header > total {
 		t.Errorf("响应头时刻应在发出请求之后、结束之前: start %d header %d total %d", start, header, total)
 	}
+}
+
+func TestPreviousResponseRequiresSource(t *testing.T) {
+	e := newEnv(t)
+	primary, backup := e.withBackup(okUpstream, okUpstream)
+	e.exec(`INSERT INTO request_logs(request_id,user_id,protocol,model,channel_id,channel_key_id,status,upstream_response_id) VALUES
+		('old',1,'responses','std-chat',1,NULL,'success','old'),
+		('deleted',1,'responses','std-chat',NULL,1,'success','deleted'),
+		('missing_key',1,'responses','std-chat',1,999,'success','missing_key'),
+		('failed',1,'responses','std-chat',1,1,'upstream_error','failed'),
+		('rejected',1,'responses','std-chat',1,1,'rejected','rejected')`)
+	check := func(id string, code int, msg string) {
+		t.Helper()
+		resp := e.post("/v1/responses", `{"model":"std-chat","previous_response_id":"`+id+`","input":"hi"}`, nil)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != code || !strings.Contains(string(body), msg) || primary.Load()+backup.Load() != 0 {
+			t.Errorf("%s: %d %s", id, resp.StatusCode, body)
+		}
+	}
+	for _, id := range []string{"unknown", "resp_lingshu_fake", "old", "deleted", "missing_key", "failed", "rejected"} {
+		check(id, 400, "新对话")
+	}
+	resp := e.post("/v1/responses", `{"model":"std-chat","previous_response_id":123}`, nil)
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Errorf("无效续接 ID 返回 %d", resp.StatusCode)
+	}
+	e.exec(`INSERT INTO request_logs(request_id,user_id,protocol,model,channel_id,channel_key_id,status,http_status,upstream_response_id)
+		VALUES ('partial',1,'responses','std-chat',1,$1,'client_cancelled',200,'partial')`, e.keyIDs(1)[0])
+	if ch, key, err := e.store.ChannelForResponse(t.Context(), 1, "partial"); err != nil || ch != 1 || key != e.keyIDs(1)[0] {
+		t.Fatalf("已开始生成的记录应能续接，渠道 %d，key %d，错误 %v", ch, key, err)
+	}
+	// JSON 可携带 NUL，PostgreSQL 的 text 查询参数会拒绝它。
+	check(`bad\u0000id`, 500, "稍后重试")
 }

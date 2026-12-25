@@ -204,20 +204,21 @@ func (s *Store) ModelProtocols(ctx context.Context, groupID int64, model string)
 }
 
 // ChannelForResponse 查 responses 协议的某次响应是哪个渠道处理的，只查这个用户自己的记录。找不到返回 0。
-// 同时返回当时用的 key（旧日志没有记 key，返回 0，表示同渠道哪把都行）。
+// 同时返回当时用的 key（旧日志未记 key 时返回 0，无法确认原账号）。
 func (s *Store) ChannelForResponse(ctx context.Context, userID int64, responseID string) (int64, int64, error) {
-	var id, keyID *int64
+	var id, keyID int64
 	err := s.Pool.QueryRow(ctx, `
-		SELECT channel_id, channel_key_id FROM request_logs
+		SELECT COALESCE(channel_id, 0), COALESCE(channel_key_id, 0) FROM request_logs
 		WHERE upstream_response_id = $1 AND user_id = $2
+		  AND (status = 'success' OR (status = 'client_cancelled' AND http_status BETWEEN 200 AND 399))
 		ORDER BY id DESC LIMIT 1`, responseID, userID).Scan(&id, &keyID)
-	if errors.Is(err, pgx.ErrNoRows) || id == nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, nil
 	}
-	if keyID == nil {
-		return *id, 0, err
+	if err != nil || id == 0 {
+		return 0, 0, err
 	}
-	return *id, *keyID, err
+	return id, keyID, nil
 }
 
 // ModelSource 是集合里提供某个模型的成员分组。

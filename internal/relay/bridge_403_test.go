@@ -67,6 +67,7 @@ func TestBridged403SwitchesChannelWithoutInvalidatingKey(t *testing.T) {
 	if resp.StatusCode != 200 || primary.Load() != 1 || backup.Load() != 1 {
 		t.Fatalf("应由兜底渠道完成：%d 高优先级 %d 次 兜底 %d 次", resp.StatusCode, primary.Load(), backup.Load())
 	}
+	e.checkNoFailures(resp, 1)
 	for _, id := range ids1 {
 		if !e.handler.Keys.Usable(id) || e.handler.Keys.Status(id).State != "ok" {
 			t.Errorf("被桥接 403 的 key %d 不该失效：%+v", id, e.handler.Keys.Status(id))
@@ -77,6 +78,7 @@ func TestBridged403SwitchesChannelWithoutInvalidatingKey(t *testing.T) {
 // 高优先级渠道有两把 key 时，桥接 403 只试一把就整条跳过，不遍历同渠道其他 key。
 func TestBridged403SkipsOtherKeysInChannel(t *testing.T) {
 	e := newEnv(t)
+	e.exec(`UPDATE groups SET retry_count=0 WHERE id=1`)
 	e.exec(`INSERT INTO channel_keys (channel_id, api_key) VALUES (1, 'key-extra')`)
 	ids1, _ := e.bridge403Channels()
 	primary, backup := &atomic.Int32{}, &atomic.Int32{}
@@ -87,6 +89,7 @@ func TestBridged403SkipsOtherKeysInChannel(t *testing.T) {
 	if resp.StatusCode != 200 || primary.Load() != 1 || backup.Load() != 1 {
 		t.Fatalf("高优先级渠道只该收到一次请求：%d 高优先级 %d 次 兜底 %d 次", resp.StatusCode, primary.Load(), backup.Load())
 	}
+	e.checkNoFailures(resp, 1)
 	for _, id := range ids1 {
 		if !e.handler.Keys.Usable(id) || e.handler.Keys.Status(id).State != "ok" {
 			t.Errorf("桥接 403 不该动渠道里的 key %d：%+v", id, e.handler.Keys.Status(id))
