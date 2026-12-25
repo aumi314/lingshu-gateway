@@ -93,7 +93,7 @@ func TestCollectOpenCodeChatJoinsFragmentedToolCalls(t *testing.T) {
 		`[DONE]`,
 	)
 	resp := openCodeResponse(body)
-	if err := collectOpenCodeChat(resp, &openCodeRequest{}); err != nil {
+	if err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{}); err != nil {
 		t.Fatalf("collect: %v", err)
 	}
 	if !body.closed {
@@ -140,7 +140,7 @@ func TestCollectOpenCodeChatKeepsUsageOnlyTail(t *testing.T) {
 		`[DONE]`,
 	)
 	resp := openCodeResponse(body)
-	if err := collectOpenCodeChat(resp, &openCodeRequest{}); err != nil {
+	if err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{}); err != nil {
 		t.Fatalf("collect: %v", err)
 	}
 	out := readOpenCodeCompletion(t, resp)
@@ -167,7 +167,7 @@ func TestCollectOpenCodeChatRejectsTruncatedStream(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := openCodeStream(tc.events...)
 			resp := openCodeResponse(body)
-			if err := collectOpenCodeChat(resp, &openCodeRequest{}); err == nil {
+			if err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{}); err == nil {
 				t.Fatal("不完整的流被当成成功")
 			}
 			if !body.closed {
@@ -183,7 +183,7 @@ func TestCollectOpenCodeChatRejectsTruncatedStream(t *testing.T) {
 func TestCollectOpenCodeChatRejectsErrorEvent(t *testing.T) {
 	body := openCodeStream(`{"error":{"message":"free tier quota exhausted","type":"rate_limit_error"}}`)
 	resp := openCodeResponse(body)
-	err := collectOpenCodeChat(resp, &openCodeRequest{})
+	err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{})
 	if err == nil {
 		t.Fatal("上游报错被当成成功")
 	}
@@ -201,7 +201,7 @@ func TestCollectOpenCodeChatRejectsStubToolCall(t *testing.T) {
 		`[DONE]`,
 	)
 	resp := openCodeResponse(body)
-	err := collectOpenCodeChat(resp, &openCodeRequest{stubs: map[string]bool{"bash": true}})
+	err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{stubs: map[string]bool{"bash": true}})
 	if err == nil {
 		t.Fatal("调用占位工具的响应被当成成功")
 	}
@@ -221,7 +221,7 @@ func TestCollectOpenCodeChatRejectsNamelessToolCall(t *testing.T) {
 		`[DONE]`,
 	)
 	resp := openCodeResponse(body)
-	if err := collectOpenCodeChat(resp, &openCodeRequest{}); err == nil {
+	if err := NewHandler(nil).collectOpenCodeChat(resp, &openCodeRequest{}); err == nil {
 		t.Fatal("不完整的工具调用被静默丢弃")
 	}
 }

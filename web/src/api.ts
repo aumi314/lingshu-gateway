@@ -6,7 +6,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let resp: Response
   try {
     resp = await fetch(path, {
@@ -14,8 +14,12 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
       credentials: 'same-origin',
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     })
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err
+    }
     throw new ApiError(0, '连不上服务器，请检查网络后重试')
   }
   const text = await resp.text()
@@ -35,7 +39,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return data as T
 }
 
-export const get = <T,>(path: string) => api<T>('GET', path)
+export const get = <T,>(path: string, signal?: AbortSignal) => api<T>('GET', path, undefined, signal)
 export const post = <T,>(path: string, body?: unknown) => api<T>('POST', path, body ?? {})
 export const put = <T,>(path: string, body: unknown) => api<T>('PUT', path, body)
 export const patch = <T,>(path: string, body: unknown) => api<T>('PATCH', path, body)

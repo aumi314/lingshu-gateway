@@ -113,13 +113,25 @@ func gzipBytes(b []byte) []byte {
 	return buf.Bytes()
 }
 
-func gunzipBytes(b []byte) ([]byte, error) {
+const (
+	maxCaptureBlock = 8 << 20
+	maxCaptureTotal = 16 << 20
+)
+
+var ErrCaptureTooLarge = errors.New("对话内容过大，单块解压超过 8 MiB 或整次还原超过 16 MiB，请查看其他调用记录")
+
+func gunzipBytes(b []byte, remaining int) ([]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
 	defer zr.Close()
-	return io.ReadAll(zr)
+	limit := min(remaining, maxCaptureBlock)
+	raw, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
+	if len(raw) > limit {
+		return nil, ErrCaptureTooLarge
+	}
+	return raw, err
 }
 
 // Capture 是一次调用要留存的内容。
@@ -194,10 +206,17 @@ func (s *Store) LoadCapture(ctx context.Context, logID int64) (*CaptureView, err
 	if err != nil {
 		return nil, err
 	}
-	if skeleton, err = gunzipBytes(skeleton); err != nil {
+	// 同一块在历史里重复出现也要按展开次数计入。
+	remaining := maxCaptureTotal
+	unpack := func(b []byte) ([]byte, error) {
+		raw, err := gunzipBytes(b, remaining)
+		remaining -= len(raw)
+		return raw, err
+	}
+	if skeleton, err = unpack(skeleton); err != nil {
 		return nil, err
 	}
-	if v.Response, err = gunzipBytes(response); err != nil {
+	if v.Response, err = unpack(response); err != nil {
 		return nil, err
 	}
 	// 先收集骨架里引用的所有块，一次查回来（长对话有几百条消息）
@@ -227,7 +246,7 @@ func (s *Store) LoadCapture(ctx context.Context, logID int64) (*CaptureView, err
 		if !ok {
 			return nil, fmt.Errorf("内容块 %s 缺失", h[:min(12, len(h))])
 		}
-		return gunzipBytes(data)
+		return unpack(data)
 	})
 	return &v, err
 }

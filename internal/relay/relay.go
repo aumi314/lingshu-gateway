@@ -58,6 +58,12 @@ type Handler struct {
 	BodyHeaderTimeout   time.Duration
 	RetryBudget         time.Duration // 换渠道重试的总时限，见 router.RetryBudget
 
+	bodies      *bodyGate
+	bodyWait    time.Duration
+	uploadIdle  time.Duration
+	streamIdle  time.Duration
+	streamWrite time.Duration
+
 	limits *limiter // 每个用户的并发数和每分钟请求数
 
 	proxies proxyClients
@@ -84,6 +90,11 @@ func NewHandler(s *store.Store) *Handler {
 		BodyHeaderTimeout:   5 * time.Minute,
 		RetryBudget:         router.RetryBudget,
 		limits:              newLimiter(),
+		bodies:              requestBodies,
+		bodyWait:            20 * time.Second,
+		uploadIdle:          60 * time.Second,
+		streamIdle:          120 * time.Second,
+		streamWrite:         30 * time.Second,
 	}
 }
 
@@ -130,6 +141,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	c.log.UserID, c.log.APIKeyID, c.log.GroupID, c.log.KeyName, c.log.GroupName = owner.UserID, owner.KeyID, owner.GroupID, owner.KeyName, owner.GroupName
 	c.log.ClientIP = auth.ClientIP(r)
+	lease := bodyLease{gate: h.bodies, wait: h.bodyWait}
+	defer lease.release()
 	defer h.finish(r.Context(), c)
 	if h.limits.limits(r.Context(), h.Store).CaptureConversations {
 		c.capture = &captureWriter{ResponseWriter: w}
@@ -137,10 +150,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	readStart := time.Now()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	body, err := lease.read(w, r, h.uploadIdle)
 	c.log.ReadMS = int(time.Since(readStart).Milliseconds())
 	if err != nil {
-		c.reject(w, http.StatusRequestEntityTooLarge, "请求体太大或读取失败: "+err.Error())
+		c.uploadError(w, r, err)
 		return
 	}
 	req, err := parseRequest(body)
@@ -763,7 +776,7 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		if openCode != nil {
 			if !req.stream {
-				if err := collectOpenCodeChat(resp, openCode); err != nil {
+				if err := h.collectOpenCodeChat(resp, openCode); err != nil {
 					if r.Context().Err() != nil {
 						c.log.Status = "client_cancelled"
 						return nil
@@ -785,7 +798,7 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 }
 
 func (h *Handler) relayBody(w http.ResponseWriter, c *call, route store.Route, resp *http.Response) *failure {
-	body, err := io.ReadAll(resp.Body)
+	body, err := readResponseBody(resp.Body)
 	if err != nil {
 		h.Health.Record(route.ChannelID, router.Failure)
 		return &failure{status: http.StatusBadGateway, reason: "读取响应失败: " + redactKeyText(err.Error(), route.APIKey), msg: "读取上游响应失败，请稍后重试"}
@@ -814,7 +827,8 @@ func (h *Handler) relayStream(w http.ResponseWriter, r *http.Request, c *call, r
 }
 
 func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c *call, route store.Route, resp *http.Response, injected bool, openCode *openCodeRequest) *failure {
-	reader := usage.NewSSEReader(resp.Body)
+	reader := h.upstreamStream(resp.Body)
+	defer reader.Close()
 
 	// 先读第一个事件再给客户端回响应头：上游一开口就报错或断开时，还能换渠道
 	first, err := reader.Next()
@@ -824,7 +838,11 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 			return nil
 		}
 		h.Health.Record(route.ChannelID, router.Failure)
-		return &failure{status: http.StatusBadGateway, reason: "返回内容前断开", msg: "上游在返回内容前断开了连接，请稍后重试"}
+		reason := "返回内容前断开"
+		if errors.Is(err, errStreamIdle) || errors.Is(err, usage.ErrSSEEventTooLarge) {
+			reason = err.Error()
+		}
+		return &failure{status: http.StatusBadGateway, reason: reason, msg: "上游在返回内容前断开了连接，请稍后重试"}
 	}
 	c.tracker.ObserveEvent(first.Data)
 	if c.tracker.Failed {
@@ -840,18 +858,13 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 
 	copyResponseHeaders(w.Header(), resp.Header)
 	c.log.HTTPStatus = resp.StatusCode
-	rc := http.NewResponseController(w)
 	w.WriteHeader(resp.StatusCode)
 
 	ev := first
 	for {
 		if !(injected && usage.IsUsageOnlyChatChunk(ev.Data)) { // 客户端没要 usage、是网关替它要的，不转发
 			ev.Raw = redactKey(ev.Raw, route.APIKey)
-			if _, err := w.Write(ev.Raw); err != nil {
-				c.log.Status = "client_cancelled"
-				return nil
-			}
-			if err := rc.Flush(); err != nil {
+			if err := h.writeEvent(w, ev.Raw); err != nil {
 				c.log.Status = "client_cancelled"
 				return nil
 			}
@@ -868,8 +881,10 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 				c.tracker.Failed = true
 				// 已发出首字后不能重试；显式错误事件让客户端知道工具调用失败。
 				b, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "upstream_error", "message": checkErr.Error()}})
-				fmt.Fprintf(w, "data: %s\n\n", b)
-				rc.Flush()
+				if err := h.writeEvent(w, fmt.Appendf(nil, "data: %s\n\n", b)); err != nil {
+					c.log.Status = "client_cancelled"
+					return nil
+				}
 				err = checkErr
 				break
 			}

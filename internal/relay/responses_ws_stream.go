@@ -11,6 +11,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"github.com/aumi314/lingshu/internal/relay/usage"
 )
 
 // wsResponseWriter 是给现有 HTTP 处理器用的 ResponseWriter：把写进来的内容变成 WebSocket 帧。
@@ -57,33 +59,38 @@ func (w *wsResponseWriter) Write(p []byte) (int, error) {
 	}
 	if !w.sse {
 		// 不是事件流：整个响应体攒着，最后合成一帧
-		w.buf = append(w.buf, p...)
-		if len(w.buf) > wsMaxFrameSize {
+		if len(p) > wsMaxFrameSize-len(w.buf) {
 			w.writeErr = errors.New("响应体太大")
 			return 0, w.writeErr
 		}
+		w.buf = append(w.buf, p...)
 		return len(p), nil
 	}
 
-	w.buf = append(w.buf, p...)
-	for {
-		at, sep := sseEventEnd(w.buf)
-		if at < 0 {
-			break
+	// 一次写入可包含多条事件，先限制每条（含分隔符）再交给 emit。
+	n := len(p)
+	for len(p) > 0 {
+		take := min(len(p), usage.MaxSSEEvent-len(w.buf))
+		if take == 0 {
+			w.buf = nil
+			w.writeErr = usage.ErrSSEEventTooLarge
+			return 0, w.writeErr
 		}
-		raw := w.buf[:at]
-		w.buf = w.buf[at+sep:]
-		w.emit(raw)
+		w.buf = append(w.buf, p[:take]...)
+		p = p[take:]
+		for {
+			at, sep := sseEventEnd(w.buf)
+			if at < 0 {
+				break
+			}
+			w.emit(w.buf[:at])
+			w.buf = w.buf[at+sep:]
+			if w.writeErr != nil {
+				return 0, w.writeErr
+			}
+		}
 	}
-	if w.writeErr != nil {
-		// 帧发不出去就别再收上游的内容了
-		return 0, w.writeErr
-	}
-	if len(w.buf) > wsMaxFrameSize {
-		w.writeErr = errors.New("事件太大")
-		return 0, w.writeErr
-	}
-	return len(p), nil
+	return n, nil
 }
 
 // Flush 让现有处理器的 http.NewResponseController(w).Flush() 有地方可调。
@@ -289,7 +296,7 @@ func sseEventEnd(buf []byte) (int, int) {
 // sseData 取一个 SSE 事件里的 data 内容（多行 data 用换行拼起来）。
 func sseData(raw []byte) []byte {
 	var data []byte
-	for _, line := range bytes.Split(raw, []byte("\n")) {
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
 		line = bytes.TrimRight(line, "\r")
 		after, ok := bytes.CutPrefix(line, []byte("data:"))
 		if !ok {

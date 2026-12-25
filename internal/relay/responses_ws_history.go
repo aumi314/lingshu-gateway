@@ -12,15 +12,9 @@ import (
 	"time"
 )
 
+var wsHistoryMaxBytes = instanceLimits.history
+
 const (
-	// wsHistoryMaxBytes 历史缓存的容量上限：256MiB。
-	// 里面算的是数据本身，再加上一份粗略的簿记开销（每条记录、每段共享字节各算一点），
-	// 所以实际占用比这个数略高一点，但不会高出一个数量级。
-	wsHistoryMaxBytes = 256 << 20
-	// wsHistoryMaxEntryBytes 单条记录的上限。超了的记录整条不存：
-	// 宁可让下次引用报 previous_response_not_found，也不能悄悄砍掉一段历史，
-	// 不然模型看到的上下文和客户端以为的不一样。
-	wsHistoryMaxEntryBytes = 64 << 20
 	// wsHistoryKeepPerConn 每条连接保留最近几个响应 id。
 	wsHistoryKeepPerConn = 2
 	// 簿记开销：map、切片、哈希键大概占多少。
@@ -30,29 +24,30 @@ const (
 
 // wsBlob 是一段被多条记录共用的字节。同一段历史被反复引用时只存一份，容量按这一份算。
 type wsBlob struct {
-	data   []byte
-	refs   int  // 有多少条记录引用它
-	shared bool // 是不是在池子里（可以共享）
+	data []byte
+	refs int // 有多少条记录引用它
 }
 
 // wsHistoryEntry 是一次响应的历史：请求里发出去的输入，加上响应回来的输出。
 type wsHistoryEntry struct {
-	userID int64
-	input  []*wsBlob
-	output []*wsBlob
-	used   time.Time
-	pins   int // 有多少条连接把它钉住
+	userID   int64
+	input    []*wsBlob
+	output   []*wsBlob
+	used     time.Time
+	overhead int
+	pins     int // 有多少条连接把它钉住
 }
 
 // wsHistoryStore 是所有连接共享的历史缓存。
 // 淘汰顺序：先淘汰没被任何连接钉住的记录（最久不用的先走），全都钉住时也照样淘汰最旧的一条，
 // 保证内存总量不会超过上限，哪怕所有记录都被钉住。
 type wsHistoryStore struct {
-	mu    sync.Mutex
-	items map[string]*wsHistoryEntry
-	pool  map[[sha256.Size]byte]*wsBlob // 内容哈希 -> 共享的字节
-	size  int                           // 已经用掉的容量（含簿记开销）
-	max   int
+	mu       sync.Mutex
+	items    map[string]*wsHistoryEntry
+	pool     map[[sha256.Size]byte]*wsBlob // 内容哈希 -> 共享的字节
+	size     int                           // 已经用掉的容量（含簿记开销）
+	max      int
+	maxEntry int
 }
 
 func newWSHistoryStore(max int) *wsHistoryStore {
@@ -60,9 +55,10 @@ func newWSHistoryStore(max int) *wsHistoryStore {
 		max = wsHistoryMaxBytes
 	}
 	return &wsHistoryStore{
-		items: map[string]*wsHistoryEntry{},
-		pool:  map[[sha256.Size]byte]*wsBlob{},
-		max:   max,
+		items:    map[string]*wsHistoryEntry{},
+		pool:     map[[sha256.Size]byte]*wsBlob{},
+		max:      max,
+		maxEntry: instanceLimits.entry,
 	}
 }
 
@@ -72,21 +68,67 @@ func (s *wsHistoryStore) put(userID int64, id string, input, output []json.RawMe
 	if id == "" {
 		return
 	}
-	if wsHistoryBytes(input, output) > wsHistoryMaxEntryBytes {
+	size := wsHistoryBytes(input, output)
+	if size > s.maxEntry || size+wsHistoryEntryOverhead > s.max {
+		return
+	}
+	// 大量重复的小节点也要计入引用切片的空间，前 16 个包含在记录开销里。
+	overhead := wsHistoryEntryOverhead + max(0, len(input)+len(output)-16)*8
+	if overhead > s.max {
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry := &wsHistoryEntry{userID: userID, used: time.Now()}
-	entry.input = s.internLocked(input)
-	entry.output = s.internLocked(output)
-	s.size += wsHistoryEntryOverhead
-	if old, ok := s.items[id]; ok {
+	// 先借用输入切片算出真正新增的字节，已有节点加引用后再淘汰，避免共享内容被误删。
+	pending := make(map[[sha256.Size]byte]*wsBlob)
+	added := overhead
+	footprint := overhead
+	prepare := func(items []json.RawMessage) []*wsBlob {
+		out := make([]*wsBlob, len(items))
+		for i, item := range items {
+			key := sha256.Sum256(item)
+			blob := pending[key]
+			if blob == nil {
+				blob = s.pool[key]
+				if blob == nil {
+					blob = &wsBlob{data: item}
+					added += len(item) + wsHistoryBlobOverhead
+				}
+				pending[key] = blob
+				footprint += len(item) + wsHistoryBlobOverhead
+			}
+			if footprint > s.max || !bytes.Equal(blob.data, item) {
+				return nil
+			}
+			out[i] = blob
+		}
+		return out
+	}
+	entry := &wsHistoryEntry{userID: userID, used: time.Now(), input: prepare(input), output: prepare(output), overhead: overhead}
+	if len(entry.input) != len(input) || len(entry.output) != len(output) {
+		return
+	}
+	for _, blob := range entry.input {
+		blob.refs++
+	}
+	for _, blob := range entry.output {
+		blob.refs++
+	}
+	if old := s.items[id]; old != nil {
+		delete(s.items, id)
 		s.releaseLocked(old)
 	}
+	s.evictLocked(added)
+	for key, blob := range pending {
+		if s.pool[key] != nil {
+			continue
+		}
+		blob.data = bytes.Clone(blob.data)
+		s.pool[key] = blob
+	}
+	s.size += added
 	s.items[id] = entry
-	s.evictLocked()
 }
 
 // get 取一次响应的历史。记录不存在、不是这个用户的、或者已经被淘汰，都返回 false。
@@ -127,42 +169,9 @@ func (s *wsHistoryStore) remove(ids []string) {
 	}
 }
 
-// internLocked 把一段字节放进池子里，重复的内容共用一份。调用方持有锁。
-// 池子的键是内容哈希，不是内容本身：哈希固定 32 字节，比整段内容省得多。
-func (s *wsHistoryStore) internLocked(items []json.RawMessage) []*wsBlob {
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]*wsBlob, 0, len(items))
-	for _, item := range items {
-		key := sha256.Sum256(item)
-		if blob, ok := s.pool[key]; ok {
-			if bytes.Equal(blob.data, item) {
-				blob.refs++
-				out = append(out, blob)
-				continue
-			}
-			// 哈希撞了（基本不可能）：不共享，单独存一份
-			out = append(out, s.newBlob(item, false))
-			continue
-		}
-		blob := s.newBlob(item, true)
-		s.pool[key] = blob
-		out = append(out, blob)
-	}
-	return out
-}
-
-// newBlob 存一段字节并记容量。调用方持有锁。
-func (s *wsHistoryStore) newBlob(item json.RawMessage, shared bool) *wsBlob {
-	blob := &wsBlob{data: append([]byte(nil), item...), refs: 1, shared: shared}
-	s.size += len(blob.data) + wsHistoryBlobOverhead
-	return blob
-}
-
 // releaseLocked 放掉一条记录引用的字节。调用方持有锁。
 func (s *wsHistoryStore) releaseLocked(entry *wsHistoryEntry) {
-	s.size -= wsHistoryEntryOverhead
+	s.size -= entry.overhead
 	for _, blob := range entry.input {
 		s.releaseBlobLocked(blob)
 	}
@@ -178,14 +187,12 @@ func (s *wsHistoryStore) releaseBlobLocked(blob *wsBlob) {
 		return
 	}
 	s.size -= len(blob.data) + wsHistoryBlobOverhead
-	if blob.shared {
-		delete(s.pool, sha256.Sum256(blob.data))
-	}
+	delete(s.pool, sha256.Sum256(blob.data))
 }
 
 // evictLocked 删掉多余的记录，把总量压回上限。调用方持有锁。
-func (s *wsHistoryStore) evictLocked() {
-	for s.size > s.max {
+func (s *wsHistoryStore) evictLocked(added int) {
+	for s.size+added > s.max {
 		victim := s.oldestLocked(func(e *wsHistoryEntry) bool { return e.pins == 0 })
 		if victim == nil {
 			// 全被钉住了也得淘汰，容量上限是硬的

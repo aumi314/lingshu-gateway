@@ -66,26 +66,47 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [detail, setDetail] = useState<RequestActivity | null>(null)
-  // 对话留存（只有管理员能看）：打开请求详情时取回这次调用的请求和回复
+  // 用记录 ID 绑定当前展开「对话内容」页签的请求：切换记录或关闭抽屉自动回到「详情」，零中间帧误请求
+  const [conversationTabForID, setConversationTabForID] = useState<number | null>(null)
+  const detailTab: 'details' | 'conversation' = detail && conversationTabForID === detail.id ? 'conversation' : 'details'
+  // 对话留存（只有管理员能看）：点开「对话内容」页签后再按需拉取，避免打开明细就触发大体积解压
   const [conversation, setConversation] = useState<ConversationData | null>(null)
+  const [conversationForID, setConversationForID] = useState<number | null>(null)
   const [conversationError, setConversationError] = useState('')
   const [conversationRetry, setConversationRetry] = useState(0)
   useEffect(() => {
     setConversation(null)
+    setConversationForID(null)
     setConversationError('')
-    if (!admin || !detail) return
-    let live = true
-    get<ConversationData>(`/api/admin/logs/${detail.id}/conversation`).then((c) => live && setConversation(c)).catch((e) => {
-      if (live) setConversationError(e instanceof Error ? e.message : String(e))
-    })
+  }, [detail?.id])
+  useEffect(() => {
+    if (!admin || !detail || detailTab !== 'conversation') return
+    if (conversationForID === detail.id && conversation) return
+    const controller = new AbortController()
+    setConversation(null)
+    setConversationError('')
+    get<ConversationData>(`/api/admin/logs/${detail.id}/conversation`, controller.signal)
+      .then((c) => {
+        if (!controller.signal.aborted) {
+          setConversation(c)
+          setConversationForID(detail.id)
+        }
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) {
+          setConversationError(e instanceof Error ? e.message : String(e))
+        }
+      })
     return () => {
-      live = false
+      controller.abort()
     }
-  }, [admin, detail, conversationRetry])
+  }, [admin, detail, detailTab, conversationRetry])
   // 管理员的请求详情分两页：明细和对话内容（对话长，放在明细下面要滚很远）
   const withConversation = (details: ReactNode) =>
     !admin || !detail ? details : (
       <Tabs
+        activeKey={detailTab}
+        onChange={(k) => setConversationTabForID(k === 'conversation' ? detail.id : null)}
         items={[
           { key: 'details', label: t('详情', 'Details'), children: details },
           {
