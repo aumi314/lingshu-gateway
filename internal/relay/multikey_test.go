@@ -176,8 +176,11 @@ func TestMultiKeyPreviousResponsePinsKey(t *testing.T) {
 	resp := e.post("/v1/responses", `{"model":"std-chat","stream":true}`, map[string]string{"Session-Id": "first"})
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
+	log := e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
 	orig := hits[0]
+	if strings.Contains(log.UpstreamResponseID, orig) {
+		t.Fatal("响应编号带出了上游密钥")
+	}
 	// 找一个固定 key 和 orig 不同的会话
 	var keyID int64
 	e.store.Pool.QueryRow(context.Background(), `SELECT id FROM api_keys LIMIT 1`).Scan(&keyID)

@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Card, Col, DatePicker, Descriptions, Drawer, Row, Segmented, Select, Statistic, Table, Tabs, Tag, Tooltip, Typography } from 'antd'
 import dayjs, { type Dayjs } from 'dayjs'
 import { useSearchParams } from 'react-router-dom'
-import { get, type LogEntry, type ActivityLogsResponse, type OperationLogsResponse, type RequestActivity, type User } from '../api'
+import { get, type AttemptTrace, type Channel, type LogEntry, type ActivityLogsResponse, type OperationLogsResponse, type RequestActivity, type User } from '../api'
 import { priceText, tokens, useApp } from '../app'
 import { tierText } from '../pricing'
 import OperationLogTable, { targetLabel, targetTypes } from './OperationLogs'
 import Conversation, { type ConversationData } from '../components/Conversation'
 
 type Tab = 'calls' | 'operations'
-type Filter = { range: [Dayjs, Dayjs]; model?: string; status?: string; user_id?: number; target?: string }
+type Filter = { range: [Dayjs, Dayjs]; model?: string; status?: string; user_id?: number; channel_id?: number; target?: string }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 // 汇总卡片的数字：6 张排一行时“448.80M / 1.22M”这类也不折行
@@ -41,6 +41,41 @@ const cacheRate = (read: number, total: number) => total > 0 ? `${Math.floor((re
 
 // 首字从发给上游算起（和上游自身的响应速度对应），不含读体和网关处理；旧日志没有发出时刻，按旧口径从进入网关算
 const firstToken = (r: LogEntry) => r.first_byte_ms - (r.upstream_start_ms || 0)
+const firstContent = (r: LogEntry) => (r.first_content_ms ?? 0) - (r.upstream_start_ms || 0)
+
+const cancelReasonText = (reason: string | undefined, t: Translate) => {
+  switch (reason) {
+    case 'before_upstream': return t('发往上游前断开', 'Cancelled before upstream')
+    case 'retry_wait': return t('等待重试时断开', 'Cancelled during retry wait')
+    case 'before_header': return t('等待响应头时断开', 'Cancelled before response header')
+    case 'header_only': return t('收到响应头后断开', 'Cancelled after header only')
+    case 'after_usage': return t('收到用量后断开', 'Cancelled after usage')
+    case 'after_content': return t('收到内容后断开', 'Cancelled after content')
+    case 'downstream_write': return t('写回客户端中断', 'Downstream write failed')
+    default: return reason || ''
+  }
+}
+
+const cacheStatusText = (status: LogEntry['cache_status'], t: Translate) => {
+  switch (status) {
+    case 'hit': return t('已命中（实报）', 'Hit (reported)')
+    case 'miss': return t('未命中（实报）', 'Miss (reported)')
+    case 'unknown': return t('未上报 / 估算', 'Unreported / estimated')
+    default: return ''
+  }
+}
+
+const outcomeText = (outcome: string, t: Translate) => {
+  switch (outcome) {
+    case 'success': return ['green', t('成功', 'Success')] as const
+    case 'retry_channel': return ['orange', t('换渠道重试', 'Retry channel')] as const
+    case 'retry_key': return ['gold', t('换 Key 重试', 'Retry key')] as const
+    case 'return_error': return ['red', t('返回错误', 'Return error')] as const
+    case 'upstream_error': return ['red', t('上游出错', 'Upstream error')] as const
+    case 'client_cancelled': return ['blue', t('客户端断开', 'Client cancelled')] as const
+    default: return ['default', outcome || '—'] as const
+  }
+}
 
 // 输出速度 = 可见输出 ÷ 首字之后的传输时间。推理 token 在首字前的等待里生成、测不到时间，不算进分子。
 // 上游攒好整段一次发出时（传输不足 1 秒）测不出生成速度，可见输出太少时也不稳定，都不给。
@@ -63,6 +98,7 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
   const [data, setData] = useState<ActivityLogsResponse | null>(null)
   const [ops, setOps] = useState<OperationLogsResponse | null>(null)
   const [users, setUsers] = useState<User[]>([])
+  const [channels, setChannels] = useState<Channel[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [detail, setDetail] = useState<RequestActivity | null>(null)
@@ -143,6 +179,7 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
     })
     if (tab === 'calls' && filter.model) q.set('model', filter.model)
     if (tab === 'calls' && filter.status) q.set('status', filter.status)
+    if (tab === 'calls' && admin && filter.channel_id) q.set('channel_id', String(filter.channel_id))
     if (tab === 'operations' && filter.target) q.set('target', filter.target)
     if (filter.user_id) q.set('user_id', String(filter.user_id))
     const path = `${admin ? '/api/admin/logs' : '/api/me/logs'}?${q}`
@@ -167,7 +204,9 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
   }, [load])
 
   useEffect(() => {
-    if (admin) get<User[]>('/api/admin/users').then(setUsers).catch(() => {})
+    if (!admin) return
+    get<User[]>('/api/admin/users').then((list) => setUsers(Array.isArray(list) ? list : [])).catch(() => {})
+    get<Channel[]>('/api/admin/channels').then((list) => setChannels(Array.isArray(list) ? list : [])).catch(() => {})
   }, [admin])
 
   const update = (f: Partial<Filter>) => {
@@ -179,7 +218,7 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
     setPage(1)
     setData(null)
     setOps(null)
-    setFilter((old) => ({ ...old, model: undefined, status: undefined, target: undefined }))
+    setFilter((old) => ({ ...old, model: undefined, status: undefined, channel_id: undefined, target: undefined }))
     setParams(key === 'calls' ? {} : { tab: key }, { replace: true })
   }
 
@@ -201,8 +240,19 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
         </Col>
         <Col xs={12} md={8} xl={4}>
           <Card size="small">
-            <Tooltip title={t('缓存命中的输入占全部输入的比例，越高越省钱', 'Share of input tokens served from cache; higher means cheaper')}>
-              <Statistic styles={{ content: statValue }} title={t('缓存命中率', 'Cache hit rate')} value={s ? cacheRate(s.cache_read_tokens, s.input_tokens) : '-'} />
+            <Tooltip title={
+              <>
+                {t('缓存命中的输入占实报输入总量的比例（仅计入实报缓存的成功请求），越高越省钱', 'Share of reported input served from cache (successful calls with reported cache only); higher means cheaper')}
+                {s && s.cache_known_requests !== undefined && (s.success_requests ?? 0) > 0 && (
+                  <div>{t(`实报覆盖：${s.cache_known_requests} / ${s.success_requests} 次成功请求`, `Reported coverage: ${s.cache_known_requests} / ${s.success_requests} successful calls`)}</div>
+                )}
+              </>
+            }>
+              <Statistic
+                styles={{ content: statValue }}
+                title={t('缓存命中率', 'Cache hit rate')}
+                value={s ? (s.cache_known_input_tokens !== undefined ? cacheRate(s.cache_known_read_tokens ?? 0, s.cache_known_input_tokens) : cacheRate(s.cache_read_tokens, s.input_tokens)) : '-'}
+              />
             </Tooltip>
           </Card>
         </Col>
@@ -221,8 +271,19 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
         </Col>
         <Col xs={12} md={8} xl={4}>
           <Card size="small">
-            <Tooltip title={t('成功请求的中位数：首字从发给上游算起（只算流式），总耗时是整个请求。用中位数是因为推理请求偶尔几分钟，平均值会被少数长请求拉高。', 'Medians of successful requests: first token from sending upstream (streaming only), and total time. Medians, because occasional minutes-long reasoning requests skew the mean.')}>
-              <Statistic styles={{ content: statValue }} title={t('首字 · 总耗时（中位数）', 'First token · total (median)')} value={s ? `${s.median_first_token_ms != null ? seconds(s.median_first_token_ms) : '—'} · ${s.median_total_ms != null ? seconds(s.median_total_ms) : '—'}` : '-'} />
+            <Tooltip title={
+              <>
+                {t('成功请求的中位数：首字从发给上游算起（只算流式），总耗时是整个请求。用中位数是因为推理请求偶尔几分钟，平均值会被少数长请求拉高。', 'Medians of successful requests: first token from sending upstream (streaming only), and total time. Medians, because occasional minutes-long reasoning requests skew the mean.')}
+                {s?.median_first_content_ms != null && (
+                  <div>{t(`首内容中位数：${seconds(s.median_first_content_ms)}`, `Median first content: ${seconds(s.median_first_content_ms)}`)}</div>
+                )}
+              </>
+            }>
+              <Statistic
+                styles={{ content: statValue }}
+                title={t('首字 · 总耗时（中位数）', 'First token · total (median)')}
+                value={s ? `${(s.median_first_content_ms ?? s.median_first_token_ms) != null ? seconds((s.median_first_content_ms ?? s.median_first_token_ms)!) : '—'} · ${s.median_total_ms != null ? seconds(s.median_total_ms) : '—'}` : '-'}
+              />
             </Tooltip>
           </Card>
         </Col>
@@ -257,7 +318,7 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
             title: t('状态', 'Status'),
             dataIndex: 'status',
             render: (v: LogEntry['status'], r) => (
-              <Tooltip title={r.error || undefined}>
+              <Tooltip title={r.error || (v === 'client_cancelled' && r.cancel_reason ? cancelReasonText(r.cancel_reason, t) : undefined)}>
                 <Tag color={statusTag[v][0]}>{statusTag[v][1]}</Tag>
               </Tooltip>
             ),
@@ -274,7 +335,9 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
                       <Tag style={{ marginLeft: 4 }}>{t('估算', 'est.')}</Tag>
                     </Tooltip>
                   )}
-                  {input > 0 && <div className="muted">{t('缓存', 'Cache')} {cacheRate(r.cache_read_tokens, input)}</div>}
+                  {r.cache_status === 'unknown'
+                    ? <div className="muted">{t('缓存 未上报', 'Cache unknown')}</div>
+                    : input > 0 && <div className="muted">{t('缓存', 'Cache')} {cacheRate(r.cache_read_tokens, input)}</div>}
                 </div>
               )
             },
@@ -353,6 +416,16 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
             options={users.map((u) => ({ value: u.id, label: u.username }))}
           />
         )}
+        {admin && tab === 'calls' && (
+          <Select
+            allowClear
+            placeholder={t('全部渠道', 'All channels')}
+            style={{ width: 180 }}
+            value={filter.channel_id}
+            onChange={(v) => update({ channel_id: v })}
+            options={channels.map((c) => ({ value: c.id, label: c.name }))}
+          />
+        )}
         {tab === 'calls' && <>
         <Select
           allowClear
@@ -401,7 +474,10 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
             <Descriptions.Item label={t('协议', 'Protocol')}>
               {protocolText(detail)}{detail.stream ? t('（流式）', ' (stream)') : ''}
               {detail.upstream_protocol && detail.upstream_protocol !== detail.protocol && (
-                <Tooltip title={t('客户端走 Responses，上游只支持 Messages，网关自动转接。', 'The client spoke Responses and the upstream only speaks Messages; the gateway converted it.')}>
+                <Tooltip title={t(
+                  `客户端走 ${protocolLabel[detail.protocol] ?? detail.protocol}，上游使用 ${protocolLabel[detail.upstream_protocol] ?? detail.upstream_protocol}，网关自动转接。`,
+                  `The client spoke ${protocolLabel[detail.protocol] ?? detail.protocol} and the upstream used ${protocolLabel[detail.upstream_protocol] ?? detail.upstream_protocol}; the gateway converted it.`,
+                )}>
                   <Tag color="cyan" style={{ marginLeft: 6 }}>{t('转接', 'bridged')}</Tag>
                 </Tooltip>
               )}
@@ -419,8 +495,33 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
             <Descriptions.Item label={t('模型', 'Model')}>{detail.model}</Descriptions.Item>
             {admin && <Descriptions.Item label={t('渠道 / 上游模型', 'Channel / upstream model')}>{detail.channel_name || '-'} / {detail.upstream_model || '-'}</Descriptions.Item>}
             {admin && <Descriptions.Item label={t('尝试次数', 'Attempts')}>{detail.attempts}</Descriptions.Item>}
+            {admin && (detail.attempt_trace?.length ?? 0) > 0 && (
+              <Descriptions.Item label={t('尝试轨迹', 'Attempt trace')}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {detail.attempt_trace!.map((a: AttemptTrace) => {
+                    const [color, label] = outcomeText(a.outcome, t)
+                    return (
+                      <div key={`${a.attempt}-${a.channel_id}-${a.channel_key_id ?? 0}`} style={{ fontSize: 12 }}>
+                        <div>
+                          <Tag color={color} style={{ marginRight: 6 }}>#{a.attempt} {label}</Tag>
+                          <span>{a.channel_name || `#${a.channel_id}`}</span>
+                          {a.channel_key_id ? <span className="muted"> (Key #{a.channel_key_id})</span> : null}
+                          {a.http_status ? <span className="muted"> · HTTP {a.http_status}</span> : null}
+                          <span className="muted"> · {secs2(a.duration_ms)}</span>
+                          {a.first_content_ms ? <span className="muted"> · {t('首内容', '1st content')} {secs2(Math.max(a.first_content_ms - a.start_ms, 0))}</span> : null}
+                        </div>
+                        {a.reason && <div className="muted" style={{ wordBreak: 'break-all' }}>{a.reason}</div>}
+                      </div>
+                    )
+                  })}
+                </div>
+              </Descriptions.Item>
+            )}
             <Descriptions.Item label={t('状态', 'Status')}>
               <Tag color={statusTag[detail.status][0]}>{statusTag[detail.status][1]}</Tag> HTTP {detail.http_status || '-'}
+              {detail.status === 'client_cancelled' && detail.cancel_reason && (
+                <span className="muted" style={{ marginLeft: 8 }}>{cancelReasonText(detail.cancel_reason, t)}</span>
+              )}
             </Descriptions.Item>
             {detail.error && (
               <Descriptions.Item label={t('错误', 'Error')}>
@@ -430,6 +531,7 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
             <Descriptions.Item label={t('输入', 'Input')}>{detail.input_tokens.toLocaleString()}</Descriptions.Item>
             <Descriptions.Item label={t('缓存命中 / 写入', 'Cache hit / write')}>
               {detail.cache_read_tokens.toLocaleString()} / {detail.cache_write_tokens.toLocaleString()}
+              {detail.cache_status && <span className="muted" style={{ marginLeft: 8 }}>{cacheStatusText(detail.cache_status, t)}</span>}
             </Descriptions.Item>
             <Descriptions.Item label={t('输出（含推理）', 'Output (incl. reasoning)')}>
               {detail.output_tokens.toLocaleString()}（{t('推理', 'reasoning')} {detail.reasoning_tokens.toLocaleString()}）
@@ -438,6 +540,7 @@ export default function Logs({ admin = false }: { admin?: boolean }) {
               <Descriptions.Item label={t('读体', 'Request upload')}>{secs2(detail.read_ms ?? 0)}<span className="muted">{t('（接收客户端请求体）', ' (receiving the request body)')}</span></Descriptions.Item>
               <Descriptions.Item label={t('网关处理', 'Gateway')}>{secs2(detail.upstream_start_ms - (detail.read_ms ?? 0))}<span className="muted">{t('（鉴权、选渠道、预扣、换渠道重试）', ' (auth, routing, hold, retries)')}</span></Descriptions.Item>
               {detail.first_byte_ms > 0 && <Descriptions.Item label={t('首字', 'First token')}>{secs2(firstToken(detail))}<span className="muted">{t('（发给上游后）', ' (after sending upstream)')}</span></Descriptions.Item>}
+              {(detail.first_content_ms ?? 0) > 0 && <Descriptions.Item label={t('首内容', 'First content')}>{secs2(Math.max(firstContent(detail), 0))}<span className="muted">{t('（首个有效正文/推理/工具）', ' (first text, reasoning, or tool)')}</span></Descriptions.Item>}
               <Descriptions.Item label={t('转发', 'Upstream')}>{secs2(detail.total_ms - detail.upstream_start_ms)}<span className="muted">{t('（发给上游到传完）', ' (send to finish)')}</span></Descriptions.Item>
               <Descriptions.Item label={t('总耗时', 'Total')}>{secs2(detail.total_ms)}</Descriptions.Item>
             </> : <Descriptions.Item label={t('首字 / 总耗时', 'First byte / total')}>{detail.first_byte_ms} ms / {detail.total_ms} ms</Descriptions.Item>}

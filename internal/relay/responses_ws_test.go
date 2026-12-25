@@ -562,7 +562,7 @@ func TestWSEndToEnd(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	var count int
 	for time.Now().Before(deadline) {
-		e.store.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_logs WHERE status = 'success'`).Scan(&count)
+		e.store.Pool.QueryRow(context.Background(), `SELECT count(*) FROM request_logs WHERE status = 'success' AND first_content_ms>0 AND attempt_trace->0->>'outcome'='success' AND (attempt_trace->0->>'first_content_ms')::int=first_content_ms`).Scan(&count)
 		if count > 0 {
 			break
 		}

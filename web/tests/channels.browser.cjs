@@ -15,14 +15,14 @@ const path = require('node:path')
     }
     const oneKey = [{ id: 90, masked: 'sk-z…zzzz', enabled: true, note: '', status: { state: 'ok' } }]
     const base = { template: 'standard', note: '', keys: oneKey, api_key_masked: 'sk-…', priority: 0, enabled: true, base_url_chat: 'https://up.example/v1', base_url_messages: '', base_url_responses: '', base_url_systemone: '', proxy_url: '', group_ids: [1], models: [{ model_id: 1, model_name: 'gpt-6-sol', upstream_name: '' }], balance: [], balance_checked_at: null, balance_error: '' }
-    const stat = { success: 0, failed: 0, first_token_ms: null, tokens_per_sec: null, cache_read_tokens: 0, input_tokens: 0, last_success_at: null, last_failure_at: null }
+    const stat = { success: 0, failed: 0, first_token_ms: null, first_content_ms: null, tokens_per_sec: null, cache_read_tokens: 0, input_tokens: 0, cache_known_requests: 0, cache_known_read_tokens: 0, cache_known_input_tokens: 0, last_success_at: null, last_failure_at: null }
     const channels = [
       // 健康：97 / 100 → 97%，首字 2.35s → 2.4s（保留一位），缓存 870 / 1000
       { ...base, id: 1, name: 'healthy', template: 'custom', note: '质量好，0.15 倍', keys: [
         { id: 11, masked: 'sk-a…aaaa', enabled: true, note: '主号', status: { state: 'ok' }, stats: { success: 12, failed: 0 } },
         { id: 12, masked: 'sk-b…bbbb', enabled: true, note: '', status: { state: 'cooling', until: '2026-11-07T12:00:00Z', reason: 'HTTP 429 rate limited' }, stats: { success: 3, failed: 2 } },
         { id: 13, masked: 'sk-c…cccc', enabled: true, note: '', status: { state: 'invalid', until: '2026-11-07T12:30:00Z', reason: 'HTTP 401 invalid key' } },
-      ], stats: { ...stat, success: 97, failed: 3, first_token_ms: 2350, tokens_per_sec: 45, cache_read_tokens: 870, input_tokens: 1000, last_success_at: '2026-11-06T07:00:00Z', last_failure_at: '2026-11-06T06:00:00Z' },
+      ], stats: { ...stat, success: 97, failed: 3, first_token_ms: 2350, first_content_ms: 2350, tokens_per_sec: 45, cache_read_tokens: 870, input_tokens: 1000, cache_known_requests: 90, cache_known_read_tokens: 870, cache_known_input_tokens: 1000, last_success_at: '2026-11-06T07:00:00Z', last_failure_at: '2026-11-06T06:00:00Z' },
         models: [
           { model_id: 1, model_name: 'gpt-6-sol', upstream_name: '' },
           { model_id: 2, model_name: 'gpt-6.1-terra', upstream_name: 'openai/gpt-6.1-terra' },
@@ -30,7 +30,7 @@ const path = require('node:path')
         ] },
       // 199 / 200 也只显示 99%，不四舍五入成 100%
       { ...base, id: 2, name: 'almost', stats: { ...stat, success: 199, failed: 1 } },
-      { ...base, id: 3, name: 'broken', cooling: true, stats: { ...stat, success: 1, failed: 9 } },
+      { ...base, id: 3, name: 'broken', cooling: true, cooling_until: '2026-11-07T12:05:00Z', stats: { ...stat, success: 1, failed: 9 } },
       { ...base, id: 4, name: 'idle', stats: null },
       { ...base, id: 5, name: 'empty', models: [], stats: null },
     ]

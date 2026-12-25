@@ -75,7 +75,7 @@ lingshu/
 | `probe_runs` | channel_id、model、baseline、preset、status、report | 模型检测记录 |
 | `settings` | key、value | 汇率及模式、充值开关、注册方式、API Base URL、部署模式、预扣与限流参数等 |
 
-`request_logs` 字段：request_id、user_id、api_key_id、group_id、protocol、upstream_protocol、operation、conversion_diagnostics、model、upstream_model、channel_id、stream、status（success / client_cancelled / upstream_error / rejected）、http_status、error、input / cache_read / cache_write / output / reasoning tokens、usage_estimated、价格与倍率快照、cost、attempts、首字节耗时、总耗时、读体与发往上游时刻、upstream_response_id、client_ip、reasoning_effort、service_tier、failed_channel_ids、channel_key_id、failed_key_ids、upstream_header_ms（上游响应头到达时刻）、group_name 快照（集合记“集合 › 成员”）、created_at。
+`request_logs` 字段：request_id、user_id、api_key_id、group_id、protocol、upstream_protocol、operation、conversion_diagnostics、model、upstream_model、channel_id、stream、status（success / client_cancelled / upstream_error / rejected）、http_status、error、input / cache_read / cache_write / output / reasoning tokens、usage_estimated、价格与倍率快照、cost、attempts、首字节与首内容耗时、缓存状态、取消阶段、尝试轨迹、总耗时、读体与发往上游时刻、upstream_response_id、client_ip、reasoning_effort、service_tier、failed_channel_ids、channel_key_id、failed_key_ids、upstream_header_ms（上游响应头到达时刻）、group_name 快照（集合记“集合 › 成员”）、created_at。
 
 ## 4. 关键实现规则
 
@@ -116,7 +116,7 @@ lingshu/
 
 ## 5. 当前状态（2026-12-26）
 
-网关稳定性第 ④ 步已通过本地验收，覆盖五种协议终态、按实报用量结算、取消计费和工具调用补齐（见 [验收记录](history.md)）。
+网关稳定性第 ⑤ 步后端已在本地接入尝试轨迹、首内容耗时、取消阶段、实报缓存统计和渠道冷却截止时间（见 [验收记录](history.md)）。
 
 2026-12-21 核实时，主线最新提交 `6ff101b`（PR #158，许可证切换为 MITNC-1.0）；DMIT 商业版（`https://gateway.piqode.com`）与 UM580D 课题组团队版问渠（`https://wenqu.focuskeeper.cn`）两套线上实例均运行同一官方二进制 `d110b3b`（PR #156，2026-12-21 核实）。近期上线：自动映射支持 `preview`/日期/推理档位后缀（#149）、渠道质量报告 v3.4 十一项平铺与容差状态（#150、#151）、流式收头超时上调至 45 秒（#155）、部署环境变量品牌与外挂独立静态门面（#156，见 [站点门面规范](storefront.md)）及问渠公网域名切换（#157）。
 

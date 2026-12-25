@@ -131,10 +131,18 @@ func (h *Health) Record(channelID int64, o Outcome) {
 
 // Cooling 表示渠道是否在冷却中。
 func (h *Health) Cooling(channelID int64) bool {
+	return h.CoolingUntil(channelID) != nil
+}
+
+func (h *Health) CoolingUntil(channelID int64) *time.Time {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.state[channelID]
-	return s != nil && h.now().Before(s.until)
+	if s == nil || !h.now().Before(s.until) {
+		return nil
+	}
+	until := s.until
+	return &until
 }
 
 // ---- 渠道内的单把 key（docs/decisions.md「渠道多 key 与渠道备注」） ----

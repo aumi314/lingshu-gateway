@@ -137,6 +137,9 @@ func TestCancelDuringRetryWait(t *testing.T) {
 			<-done
 			id := w.Header().Get("X-Lingshu-Request-Id")
 			l := e.logRow(id)
+			if got := e.waitLog(id); got.CancelReason != "retry_wait" || got.CacheStatus != "" {
+				t.Fatalf("重试时取消: %+v", got)
+			}
 			if l.status != "client_cancelled" || l.attempts != 1 || !l.cost.IsZero() || !e.balance().Equal(before) || !e.decimal(`SELECT reserved::text FROM users WHERE id=1`).IsZero() {
 				t.Fatalf("取消后日志 %+v", l)
 			}
@@ -178,7 +181,7 @@ func TestCancelReadingNonStream(t *testing.T) {
 			resp := w.Result()
 			defer resp.Body.Close()
 			l := e.logRow(resp.Header.Get("X-Lingshu-Request-Id"))
-			if l.status != "client_cancelled" || l.attempts != 1 {
+			if e.waitLog(resp.Header.Get("X-Lingshu-Request-Id")).CancelReason != "header_only" || l.status != "client_cancelled" || l.attempts != 1 {
 				t.Errorf("日志 %+v", l)
 			}
 			e.checkNoFailures(resp, tc.channel)
@@ -229,7 +232,7 @@ func TestCommittedFlushFailureStopsRetry(t *testing.T) {
 	w := flushFailureWriter{httptest.NewRecorder()}
 	e.handler.Serve(usage.Chat)(w, req)
 	l := e.logRow(w.Header().Get("X-Lingshu-Request-Id"))
-	if l.status != "client_cancelled" || primary.Load() != 1 || backup.Load() != 0 {
+	if e.waitLog(w.Header().Get("X-Lingshu-Request-Id")).CancelReason != "downstream_write" || l.status != "client_cancelled" || primary.Load() != 1 || backup.Load() != 0 {
 		t.Fatalf("日志 %+v, hits=%d/%d", l, primary.Load(), backup.Load())
 	}
 }

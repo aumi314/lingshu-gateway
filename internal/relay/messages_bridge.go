@@ -73,7 +73,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 			}
 			return &failure{status: 502, reason: "读取 Responses JSON 失败", msg: "上游响应读取失败或超过大小限制"}
 		}
-		c.tracker.ObserveBody(raw)
+		c.observeBody(raw)
 		if !c.tracker.Success() {
 			h.Health.Record(route.ChannelID, router.Failure)
 			return &failure{status: 502, reason: "无效的 Responses 响应", msg: "上游没有返回有效结果，请稍后重试"}
@@ -82,7 +82,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 		streamErr = err
 		if err == nil {
 			if err = emit(events); err != nil {
-				c.log.Status = "client_cancelled"
+				c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 				return nil
 			}
 		}
@@ -98,7 +98,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 			if len(bytes.TrimSpace(event.Data)) == 0 {
 				continue
 			}
-			c.tracker.ObserveEvent(event.Data)
+			c.observeEvent(event.Data)
 			if c.tracker.Failed {
 				streamErr = errors.New("上游在流中报告错误")
 				break
@@ -113,7 +113,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 				break
 			}
 			if err := emit(events); err != nil {
-				c.log.Status = "client_cancelled"
+				c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 				return nil
 			}
 			if state.Done() {
@@ -131,7 +131,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 		if streamErr != nil && !errors.Is(streamErr, io.EOF) {
 			message = "Responses 转接失败: " + streamErr.Error()
 		}
-		message = string(redactKey([]byte(message), route.APIKey))
+		message = redactKeyText(message, route.APIKey)
 		h.Health.Record(route.ChannelID, router.Failure)
 		if !w.committed {
 			return &failure{status: 502, reason: message, msg: message}
@@ -154,7 +154,7 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write(result); err != nil {
-			c.log.Status = "client_cancelled"
+			c.log.Status, c.log.CancelReason = "client_cancelled", "downstream_write"
 			return nil
 		}
 		c.markFirstByte()

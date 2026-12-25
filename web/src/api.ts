@@ -156,6 +156,23 @@ export type LimitPeriod = 'day' | 'week' | 'month'
 export type ProjectMember = { user_id: number; username: string; status: 'owner' | 'active' | 'pending'; period_limit: string | null; limit_period: LimitPeriod; period_spent: string; total_spent: string; created_at: string }
 export type MyProjects = { enabled: boolean; can_create: boolean; projects: Project[] }
 
+export type AttemptTrace = {
+  attempt: number
+  channel_id: number
+  channel_name?: string
+  channel_key_id?: number
+  upstream_model?: string
+  protocol?: string
+  start_ms: number
+  header_ms?: number
+  first_byte_ms?: number
+  first_content_ms?: number
+  duration_ms: number
+  http_status?: number
+  outcome: string
+  reason?: string
+}
+
 export type LogEntry = {
   id: number
   request_id: string
@@ -186,6 +203,10 @@ export type LogEntry = {
   cost: string
   attempts: number
   first_byte_ms: number
+  first_content_ms?: number
+  cache_status?: '' | 'hit' | 'miss' | 'unknown'
+  cancel_reason?: string
+  attempt_trace?: AttemptTrace[]
   total_ms: number
   created_at: string
   client_ip: string // 访问者 IP，旧日志为空
@@ -197,9 +218,10 @@ export type LogEntry = {
 
 export type LogSummary = {
   requests: number; failed: number; input_tokens: number; cache_read_tokens: number; output_tokens: number; cost: string // input_tokens 含缓存读写
-  // 负载与响应：峰值取最忙的那一分钟；响应时间是成功请求的中位数（首字从发给上游算起）
+  success_requests?: number; cache_known_requests?: number; cache_known_read_tokens?: number; cache_known_input_tokens?: number
+  // 负载与响应：峰值取最忙的那一分钟；响应时间是成功请求的中位数（首字与首内容从发给上游算起）
   peak_rpm?: number; peak_rpm_at?: string | null; peak_tpm?: number; peak_tpm_at?: string | null
-  median_first_token_ms?: number | null; median_total_ms?: number | null
+  median_first_token_ms?: number | null; median_first_content_ms?: number | null; median_total_ms?: number | null
 }
 export type LogsResponse = { logs: LogEntry[]; summary: LogSummary; models: string[] }
 
@@ -263,6 +285,7 @@ export type Channel = {
   group_ids: number[]
   models: ChannelModel[]
   cooling?: boolean
+  cooling_until?: string
   // 最近 24 小时的连接状态，没有任何尝试时为 null；口径见 internal/store/channel_stats.go
   stats: ChannelStat | null
   // 上次查到的厂商余额，原样保存；只有 DeepSeek、Kimi、OpenRouter 能查
@@ -275,9 +298,13 @@ export type ChannelStat = {
   success: number
   failed: number
   first_token_ms: number | null // 成功流式请求的首字中位数（从发给上游算）
+  first_content_ms?: number | null // 成功流式请求的首内容中位数（从发给上游算）
   tokens_per_sec: number | null // 成功流式请求的输出速度中位数
   cache_read_tokens: number
   input_tokens: number // 含缓存读写
+  cache_known_requests?: number
+  cache_known_read_tokens?: number
+  cache_known_input_tokens?: number
   last_success_at: string | null
   last_failure_at: string | null
 }

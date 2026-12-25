@@ -83,8 +83,16 @@ func TestCooldown(t *testing.T) {
 	if !h.Cooling(1) {
 		t.Fatal("连续失败 3 次应冷却")
 	}
+	until := h.CoolingUntil(1)
+	if until == nil || !until.Equal(now.Add(CooldownDuration)) {
+		t.Fatalf("冷却截止时间错误: %v", until)
+	}
+	*until = now
+	if !h.Cooling(1) {
+		t.Fatal("返回的截止时间影响了渠道状态")
+	}
 	now = now.Add(CooldownDuration)
-	if h.Cooling(1) {
+	if h.Cooling(1) || h.CoolingUntil(1) != nil {
 		t.Fatal("冷却时间到了应恢复")
 	}
 

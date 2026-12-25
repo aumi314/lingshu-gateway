@@ -487,8 +487,9 @@ func (s *Server) channelTemplates(w http.ResponseWriter, r *http.Request) {
 
 type channelView struct {
 	*store.Channel
-	Cooling bool               `json:"cooling"` // 连续失败被暂时停用中
-	Stats   *store.ChannelStat `json:"stats"`   // 最近 24 小时的连接状态，没有任何尝试时为 null
+	CoolingUntil *time.Time         `json:"cooling_until,omitempty"`
+	Cooling      bool               `json:"cooling"` // 连续失败被暂时停用中
+	Stats        *store.ChannelStat `json:"stats"`   // 最近 24 小时的连接状态，没有任何尝试时为 null
 }
 
 // channelStatsWindow 是渠道页「连接状态」的统计窗口。
@@ -512,7 +513,8 @@ func (s *Server) listChannels(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]channelView, len(channels))
 	for i, c := range channels {
-		out[i] = channelView{Channel: c, Cooling: s.Relay.Health.Cooling(c.ID)}
+		until := s.Relay.Health.CoolingUntil(c.ID)
+		out[i] = channelView{Channel: c, Cooling: until != nil, CoolingUntil: until}
 		if st, ok := stats[c.ID]; ok {
 			out[i].Stats = &st
 		}

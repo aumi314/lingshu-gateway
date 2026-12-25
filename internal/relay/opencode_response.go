@@ -333,8 +333,8 @@ func (h *Handler) collectOpenCodeChat(resp *http.Response, state *openCodeReques
 			return errResponseTooLarge
 		}
 		if state != nil {
-			if state.tracker != nil {
-				state.tracker.ObserveEvent(ev.Data)
+			if state.observe != nil {
+				state.observe(ev.Data)
 			}
 			// 占位工具被模型调用时这里报错，整次响应作废
 			if err := state.sanitizeEvent(ev.Data); err != nil {

@@ -56,23 +56,28 @@ const activityCTE = `WITH events AS (
 )
 `
 
-// requestLoad 按和调用日志相同的筛选（用户、模型、状态、渠道、时间）算峰值 RPM / TPM 和响应时间中位数。
+// requestLoad 按和调用日志相同的筛选（用户、模型、状态、渠道、时间）统计峰值负载、响应时间和实报缓存。
 func (s *Store) requestLoad(ctx context.Context, f LogFilter, sum *LogSummary) error {
+	where, args := f.where()
 	return s.Pool.QueryRow(ctx, `
 		WITH r AS (
-			SELECT created_at, status, stream, first_byte_ms, upstream_start_ms, total_ms,
-			       input_tokens + cache_read_tokens + cache_write_tokens + output_tokens AS tok
-			FROM request_logs
-			WHERE ($1::bigint = 0 OR user_id = $1) AND ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at < $3)
-			  AND ($4::text = '' OR model = $4) AND ($5::text = '' OR status = $5) AND ($6::bigint = 0 OR channel_id = $6)
-		), m AS (SELECT date_trunc('minute', created_at) AS at, count(*) AS n, sum(tok) AS tok FROM r GROUP BY 1)
+			SELECT created_at, status, stream, first_byte_ms, first_content_ms, upstream_start_ms, total_ms,
+			       cache_status, cache_read_tokens, input_tokens + cache_read_tokens + cache_write_tokens AS input, output_tokens
+			FROM request_logs l `+where+`
+		), m AS (SELECT date_trunc('minute', created_at) AS at, count(*) AS n, sum(input + output_tokens) AS tok FROM r GROUP BY 1)
 		SELECT COALESCE((SELECT max(n) FROM m), 0), (SELECT at FROM m ORDER BY n DESC, at DESC LIMIT 1),
 		       COALESCE((SELECT max(tok) FROM m), 0)::bigint, (SELECT at FROM m ORDER BY tok DESC, at DESC LIMIT 1),
-		       (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY first_byte_ms - upstream_start_ms))::bigint FROM r
-		        WHERE status = 'success' AND stream AND upstream_start_ms > 0 AND first_byte_ms > upstream_start_ms),
-		       (SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY total_ms))::bigint FROM r WHERE status = 'success')`,
-		f.UserID, f.From, f.To, f.Model, f.Status, f.ChannelID,
-	).Scan(&sum.PeakRPM, &sum.PeakRPMAt, &sum.PeakTPM, &sum.PeakTPMAt, &sum.MedianFirstTokenMS, &sum.MedianTotalMS)
+		       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY first_byte_ms - upstream_start_ms)
+		           FILTER (WHERE stream AND upstream_start_ms > 0 AND first_byte_ms > upstream_start_ms))::bigint,
+		       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY first_content_ms - upstream_start_ms)
+		           FILTER (WHERE stream AND upstream_start_ms > 0 AND first_content_ms > upstream_start_ms))::bigint,
+		       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY total_ms))::bigint,
+		       count(*), count(*) FILTER (WHERE cache_status IN ('hit', 'miss')),
+		       COALESCE(sum(cache_read_tokens) FILTER (WHERE cache_status IN ('hit', 'miss')), 0)::bigint,
+		       COALESCE(sum(input) FILTER (WHERE cache_status IN ('hit', 'miss')), 0)::bigint
+		FROM r WHERE status = 'success'`, args...).Scan(&sum.PeakRPM, &sum.PeakRPMAt, &sum.PeakTPM, &sum.PeakTPMAt,
+		&sum.MedianFirstTokenMS, &sum.MedianFirstContentMS, &sum.MedianTotalMS,
+		&sum.SuccessRequests, &sum.CacheKnownRequests, &sum.CacheKnownRead, &sum.CacheKnownInput)
 }
 
 func (s *Store) ListActivityLogs(ctx context.Context, f LogFilter) ([]ActivityLog, LogSummary, int64, error) {
@@ -149,7 +154,7 @@ func (s *Store) ListActivityLogs(ctx context.Context, f LogFilter) ([]ActivityLo
 	}
 	// 只补齐当前页的调用详情，保留原有字段和渠道名称快照规则。
 	if len(ids) > 0 {
-		requests, _, err := s.ListLogs(ctx, LogFilter{IDs: ids, Limit: 200})
+		requests, err := s.listLogEntries(ctx, LogFilter{IDs: ids, Limit: 200})
 		if err != nil {
 			return nil, summary, 0, err
 		}

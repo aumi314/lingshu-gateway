@@ -75,7 +75,7 @@ func TestResponsesMessagesStreamingAndRawBilling(t *testing.T) {
 		t.Fatalf("client usage=%v", u)
 	}
 	l := e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
-	if l.Status != "success" || l.InputTokens != 100 || l.CacheReadTokens != 200 || l.OutputTokens != 50 {
+	if l.Status != "success" || l.FirstContentMS == 0 || l.CacheStatus != "hit" || l.InputTokens != 100 || l.CacheReadTokens != 200 || l.OutputTokens != 50 {
 		t.Fatalf("log=%+v", l)
 	}
 	var protocol, upstream, operation string

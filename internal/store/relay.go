@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -203,15 +204,20 @@ func (s *Store) ModelProtocols(ctx context.Context, groupID int64, model string)
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// ResponseIDDigest 用于上游把密钥嵌进响应编号的情况，保留续接查找能力。
+func ResponseIDDigest(id string) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(id)))
+}
+
 // ChannelForResponse 查 responses 协议的某次响应是哪个渠道处理的，只查这个用户自己的记录。找不到返回 0。
 // 同时返回当时用的 key（旧日志未记 key 时返回 0，无法确认原账号）。
 func (s *Store) ChannelForResponse(ctx context.Context, userID int64, responseID string) (int64, int64, error) {
 	var id, keyID int64
 	err := s.Pool.QueryRow(ctx, `
 		SELECT COALESCE(channel_id, 0), COALESCE(channel_key_id, 0) FROM request_logs
-		WHERE upstream_response_id = $1 AND user_id = $2
+		WHERE upstream_response_id IN ($1, $3) AND user_id = $2
 		  AND (status = 'success' OR (status = 'client_cancelled' AND http_status BETWEEN 200 AND 399))
-		ORDER BY id DESC LIMIT 1`, responseID, userID).Scan(&id, &keyID)
+		ORDER BY id DESC LIMIT 1`, responseID, userID, ResponseIDDigest(responseID)).Scan(&id, &keyID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, nil
 	}
@@ -274,6 +280,24 @@ func (s *Store) GroupModels(ctx context.Context, groupID int64) ([]string, error
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// AttemptTrace 各时刻从请求进入网关算起，DurationMS 只计这次尝试。
+type AttemptTrace struct {
+	Attempt        int    `json:"attempt"`
+	ChannelID      int64  `json:"channel_id"`
+	ChannelName    string `json:"channel_name,omitempty"`
+	ChannelKeyID   int64  `json:"channel_key_id,omitempty"`
+	UpstreamModel  string `json:"upstream_model,omitempty"`
+	Protocol       string `json:"protocol,omitempty"`
+	StartMS        int    `json:"start_ms"`
+	HeaderMS       int    `json:"header_ms,omitempty"`
+	FirstByteMS    int    `json:"first_byte_ms,omitempty"`
+	FirstContentMS int    `json:"first_content_ms,omitempty"`
+	DurationMS     int    `json:"duration_ms"`
+	HTTPStatus     int    `json:"http_status,omitempty"`
+	Outcome        string `json:"outcome"`
+	Reason         string `json:"reason,omitempty"`
+}
+
 // RequestLog 对应 request_logs 一行。
 type RequestLog struct {
 	RequestID       string
@@ -314,7 +338,11 @@ type RequestLog struct {
 	ProjectID             int64           // 项目 Key 的项目，0 是个人 Key：结算从项目池扣
 	Cost                  decimal.Decimal // 实际扣费，0 表示不扣
 	Attempts              int
-	FirstByteMS           int // 以下三个都从进入网关算起
+	FirstByteMS           int // 以下时刻都从进入网关算起
+	FirstContentMS        int
+	CacheStatus           string
+	CancelReason          string
+	AttemptTrace          json.RawMessage
 	TotalMS               int
 	UpstreamStartMS       int     // 发出最终那次上游请求的时刻，0 表示没发到上游
 	UpstreamHeaderMS      int     // 最终那次上游响应头到达的时刻，0 表示没收到
@@ -338,7 +366,61 @@ func cleanLogText(text string) string {
 const (
 	MaxLogDiagnostics  = 64
 	maxDiagnosticBytes = 16 << 10
+	MaxLogAttempts     = 16
+	maxTraceBytes      = 8 << 10
 )
+
+func cleanAttemptTrace(raw json.RawMessage) json.RawMessage {
+	empty := json.RawMessage("[]")
+	if len(raw) == 0 {
+		return empty
+	}
+	invalid := func() json.RawMessage {
+		slog.Warn("尝试轨迹格式异常，已按空数组结算")
+		return empty
+	}
+	raw = bytes.TrimSpace(raw)
+	if !json.Valid(raw) || raw[0] != '[' {
+		return invalid()
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	dec.Token() // [
+	out := json.RawMessage{'['}
+	for i := 0; i < MaxLogAttempts && dec.More(); i++ {
+		var a *AttemptTrace
+		if err := dec.Decode(&a); err != nil || a == nil {
+			return invalid()
+		}
+		a.ChannelName = cleanLogText(a.ChannelName)
+		a.UpstreamModel = cleanLogText(a.UpstreamModel)
+		a.Protocol = cleanLogText(a.Protocol)
+		a.Outcome = cleanLogText(a.Outcome)
+		a.Reason = cleanLogText(a.Reason)
+		item, err := json.Marshal(a)
+		if err != nil {
+			return invalid()
+		}
+		if len(out)+len(item)+1 > maxTraceBytes {
+			slog.Warn("尝试轨迹超过字节上限，已保留完整项", "count", i)
+			break
+		}
+		out = append(out, item...)
+		out = append(out, ',')
+	}
+	if len(out) == 1 {
+		return empty
+	}
+	out[len(out)-1] = ']'
+	return out
+}
+
+func cleanLogStatus(text string) string {
+	if len(text) > 64 {
+		return ""
+	}
+	return cleanLogText(text)
+}
 
 // JSON 转义的 NUL 也会被 PostgreSQL 拒绝。逐项解码清洗，始终给结尾的 ] 留一个字节。
 func cleanDiagnostics(raw json.RawMessage) json.RawMessage {
@@ -413,6 +495,7 @@ func (s *Store) SettleRequest(ctx context.Context, l *RequestLog) error {
 		upstreamProtocol = usage.Protocol(l.Protocol) // 没记就当原生转发
 	}
 	diagnostics := cleanDiagnostics(l.ConversionDiagnostics)
+	trace := cleanAttemptTrace(l.AttemptTrace)
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO request_logs (
@@ -422,9 +505,10 @@ func (s *Store) SettleRequest(ctx context.Context, l *RequestLog) error {
 				input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, usage_estimated,
 				input_price, output_price, cache_read_price, cache_write_price, group_ratio, cost,
 				attempts, first_byte_ms, total_ms, upstream_response_id, channel_name, key_name, price_rule, group_name, client_ip, reasoning_effort,
-				service_tier, read_ms, upstream_start_ms, failed_channel_ids, channel_key_id, failed_key_ids, upstream_header_ms, project_id
+				service_tier, read_ms, upstream_start_ms, failed_channel_ids, channel_key_id, failed_key_ids, upstream_header_ms, project_id,
+				first_content_ms, cache_status, cancel_reason, attempt_trace
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
-			          $22::numeric,$23::numeric,$24::numeric,$25::numeric,$26::numeric,$27::numeric,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45)`,
+			          $22::numeric,$23::numeric,$24::numeric,$25::numeric,$26::numeric,$27::numeric,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49)`,
 			cleanLogText(l.RequestID), l.UserID, l.APIKeyID, l.GroupID, cleanLogText(l.Protocol), cleanLogText(string(upstreamProtocol)), cleanLogText(operation), diagnostics,
 			cleanLogText(l.Model), cleanLogText(l.UpstreamModel), channelID,
 			l.Stream, cleanLogText(l.Status), l.HTTPStatus, cleanLogText(l.Error),
@@ -434,6 +518,7 @@ func (s *Store) SettleRequest(ctx context.Context, l *RequestLog) error {
 			l.Attempts, l.FirstByteMS, l.TotalMS, cleanLogText(l.UpstreamResponseID), cleanLogText(l.ChannelName), cleanLogText(l.KeyName),
 			cleanLogText(l.PriceRule), cleanLogText(l.GroupName), cleanLogText(l.ClientIP), cleanLogText(l.ReasoningEffort),
 			cleanLogText(l.ServiceTier), l.ReadMS, l.UpstreamStartMS, failedIDs(l.FailedChannelIDs), channelKeyID, failedIDs(l.FailedKeyIDs), l.UpstreamHeaderMS, projectID,
+			l.FirstContentMS, cleanLogStatus(l.CacheStatus), cleanLogStatus(l.CancelReason), trace,
 		); err != nil {
 			return fmt.Errorf("写请求日志: %w", err)
 		}

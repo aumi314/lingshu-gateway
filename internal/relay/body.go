@@ -208,7 +208,7 @@ func (c *call) uploadError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &timeout) && timeout.Timeout() && !(cancelled && errors.Is(err, context.DeadlineExceeded)):
 		c.reject(w, http.StatusRequestTimeout, "上传请求超时，请重新发送")
 	case cancelled || errors.Is(err, context.Canceled) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, net.ErrClosed):
-		c.log.Status = "client_cancelled"
+		c.log.Status, c.log.CancelReason = "client_cancelled", "before_upstream"
 	default:
 		c.reject(w, http.StatusBadRequest, "请求体读取失败，请重新发送")
 	}
