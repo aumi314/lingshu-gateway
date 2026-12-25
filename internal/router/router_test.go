@@ -140,3 +140,54 @@ func TestKeyHealth(t *testing.T) {
 		t.Fatal("成功后清掉失效标记")
 	}
 }
+
+func TestLateSuccessCannotClearNewCooldown(t *testing.T) {
+	h, k := NewHealth(), NewKeyHealth()
+	for _, status := range []int{401, 402, 403, 429} {
+		ch, key := h.Version(1), k.Version(1)
+		for range FailureThreshold {
+			h.RecordVersion(1, Failure, ch)
+		}
+		k.Fail(1, status, 0, "rejected")
+		chFail, keyFail := h.Version(1), k.Version(1)
+		h.RecordVersion(1, Success, ch)
+		k.OKVersion(1, key)
+		if !h.Cooling(1) || k.Usable(1) || h.Version(1) != chFail || k.Version(1) != keyFail {
+			t.Fatal("旧请求成功覆盖了新失败")
+		}
+		h.RecordVersion(1, Success, chFail)
+		k.OKVersion(1, keyFail)
+		if h.Cooling(1) || !k.Usable(1) || h.Version(1) <= chFail || k.Version(1) <= keyFail {
+			t.Fatal("恢复后未清除冷却或版本号回退")
+		}
+		h.Record(2, Unhealthy)
+		k.Fail(2, status, 0, "rejected")
+		if h.Version(2) <= h.Version(1) || k.Version(2) <= k.Version(1) {
+			t.Fatal("不同记录复用了版本号")
+		}
+	}
+}
+
+func TestStaleProbeRelease(t *testing.T) {
+	now := time.Now()
+	k := NewKeyHealth()
+	k.now = func() time.Time { return now }
+	k.Fail(1, 401, 0, "first")
+	now = now.Add(KeyInvalidRecheck)
+	release, _, ok := k.TryAcquireProbe(1)
+	_, wait, other := k.TryAcquireProbe(1)
+	if !ok || other || wait == nil {
+		t.Fatal("复查应只放行一人")
+	}
+	k.Fail(1, 403, 0, "second")
+	release(true)
+	release(false)
+	select {
+	case <-wait:
+		if k.Usable(1) {
+			t.Fatal("复查成功覆盖了新的拒绝")
+		}
+	default:
+		t.Fatal("未唤醒等待者")
+	}
+}

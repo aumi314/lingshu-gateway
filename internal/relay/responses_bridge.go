@@ -222,8 +222,7 @@ func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *cal
 		c.markFirstByte()
 	}
 	c.log.HTTPStatus, c.log.Status = http.StatusOK, "success"
-	h.Health.Record(route.ChannelID, router.Success)
-	h.Keys.OK(route.KeyID)
+	h.recordSuccess(c, route)
 	return nil
 }
 

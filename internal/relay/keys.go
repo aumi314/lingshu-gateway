@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -91,6 +92,45 @@ func (h *Handler) orderAttempts(routes []store.Route, sticky string, pinKey int6
 		}
 	}
 	return append(ready, later...)
+}
+
+// acquireKey 在没有健康备选时才等复查结果。复查中途取消后，等待者重新竞争同一个位置。
+func (h *Handler) acquireKey(ctx context.Context, routes []store.Route, skip map[int64]bool, fallback bool, waitUntil *time.Time) func(bool) {
+	id := routes[0].KeyID
+	for ctx.Err() == nil {
+		release, wait, acquired := h.Keys.TryAcquireProbe(id)
+		if acquired {
+			return release
+		}
+		if wait == nil {
+			// 仅保留请求开始时全部失效的兜底。等待复查后再被拒绝的 key 不回打。
+			if fallback && waitUntil.IsZero() && h.Keys.Status(id).State == "invalid" {
+				return func(bool) {}
+			}
+			return nil
+		}
+		for _, rt := range routes[1:] {
+			if !skip[rt.ChannelID] && !h.Health.Cooling(rt.ChannelID) && h.Keys.Ready(rt.KeyID) {
+				return nil
+			}
+		}
+		// 多把 key 同时复查，共用一个等待期限。
+		if waitUntil.IsZero() {
+			*waitUntil = time.Now().Add(h.ProbeWaitTimeout)
+		}
+		left := time.Until(*waitUntil)
+		if left <= 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(left):
+			return nil
+		case <-wait:
+		}
+	}
+	return nil
 }
 
 // retryAfter 解析 429 的 Retry-After（秒数或 HTTP 日期），没有或看不懂返回 0（按默认冷却）。
