@@ -107,9 +107,10 @@ func (req *request) bodyFor(proto usage.Protocol, upstreamModel string, dropTier
 		changed = true
 	}
 	if proto == usage.Chat && req.stream {
-		opts := map[string]json.RawMessage{}
-		if raw, ok := fields["stream_options"]; ok {
-			json.Unmarshal(raw, &opts)
+		var opts map[string]json.RawMessage
+		json.Unmarshal(fields["stream_options"], &opts)
+		if opts == nil {
+			opts = map[string]json.RawMessage{}
 		}
 		var include bool
 		json.Unmarshal(opts["include_usage"], &include)
@@ -162,7 +163,11 @@ func setUpstreamAuth(h http.Header, proto usage.Protocol, apiKey string) {
 // 不回传给客户端的响应头。Content-Length / Content-Encoding 因为 Go 已解压、可能删块而失效。
 var droppedResponseHeaders = map[string]bool{
 	"Content-Length": true, "Content-Encoding": true, "Connection": true, "Keep-Alive": true,
-	"Transfer-Encoding": true, "Trailer": true, "Upgrade": true, "Set-Cookie": true,
+	"Transfer-Encoding": true, "Trailer": true, "Upgrade": true, "Set-Cookie": true, "Cookie": true,
+	"Authorization": true, "X-Authorization": true, "X-Auth-Token": true, "X-Access-Token": true,
+	"Api-Key": true, "X-Api-Key": true, "X-Goog-Api-Key": true,
+	"Proxy-Authorization": true, "Proxy-Authenticate": true, "Www-Authenticate": true,
+	"Authentication-Info": true, "Proxy-Authentication-Info": true,
 }
 
 func copyResponseHeaders(dst, src http.Header) {

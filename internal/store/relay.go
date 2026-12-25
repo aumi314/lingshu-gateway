@@ -1,10 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -243,8 +246,11 @@ func (s *Store) ModelSource(ctx context.Context, groupID int64, model string) (*
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
 	src.Ratio = mustDecimal(ratio)
-	return &src, err
+	return &src, nil
 }
 
 // routeGroupsSQL 是分组实际用到渠道的分组：普通分组是它自己，集合是它启用的成员
@@ -324,6 +330,61 @@ func failedIDs(ids []int64) []int64 {
 	return ids
 }
 
+func cleanLogText(text string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(text, "\x00", ""), "\uFFFD")
+}
+
+const (
+	MaxLogDiagnostics  = 64
+	maxDiagnosticBytes = 16 << 10
+)
+
+// JSON 转义的 NUL 也会被 PostgreSQL 拒绝。逐项解码清洗，始终给结尾的 ] 留一个字节。
+func cleanDiagnostics(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("[]")
+	}
+	invalid := func() json.RawMessage {
+		slog.Warn("转换诊断格式异常，已按空数组结算")
+		return json.RawMessage("[]")
+	}
+	raw = bytes.TrimSpace(raw)
+	if !json.Valid(raw) || raw[0] != '[' {
+		return invalid()
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.Token() // [
+	out := json.RawMessage{'['}
+	for i := 0; i < MaxLogDiagnostics && dec.More(); i++ {
+		var item map[string]string
+		if err := dec.Decode(&item); err != nil || item == nil {
+			return invalid()
+		}
+		cleaned := make(map[string]string, len(item))
+		for key, value := range item {
+			cleaned[cleanLogText(key)] = cleanLogText(value)
+		}
+		b, err := json.Marshal(cleaned)
+		if err != nil {
+			return invalid()
+		}
+		if len(out)+len(b)+1 > maxDiagnosticBytes {
+			slog.Warn("转换诊断超过字节上限，已保留完整项", "count", i)
+			break
+		}
+		out = append(out, b...)
+		out = append(out, ',')
+	}
+	if len(out) == 1 {
+		return json.RawMessage("[]")
+	}
+	out[len(out)-1] = ']'
+	if !json.Valid(out) || bytes.Contains(out, []byte(`\u0000`)) {
+		return invalid()
+	}
+	return out
+}
+
 // SettleRequest 在一个事务里写日志、扣用户余额、加 key 的已用额度，并更新 key 最后使用时间。
 // 一个请求只调用一次。
 func (s *Store) SettleRequest(ctx context.Context, l *RequestLog) error {
@@ -350,10 +411,7 @@ func (s *Store) SettleRequest(ctx context.Context, l *RequestLog) error {
 	if upstreamProtocol == "" {
 		upstreamProtocol = usage.Protocol(l.Protocol) // 没记就当原生转发
 	}
-	diagnostics := l.ConversionDiagnostics
-	if len(diagnostics) == 0 {
-		diagnostics = json.RawMessage("[]") // 列不允许 NULL
-	}
+	diagnostics := cleanDiagnostics(l.ConversionDiagnostics)
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO request_logs (
@@ -366,14 +424,15 @@ func (s *Store) SettleRequest(ctx context.Context, l *RequestLog) error {
 				service_tier, read_ms, upstream_start_ms, failed_channel_ids, channel_key_id, failed_key_ids, upstream_header_ms, project_id
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
 			          $22::numeric,$23::numeric,$24::numeric,$25::numeric,$26::numeric,$27::numeric,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45)`,
-			l.RequestID, l.UserID, l.APIKeyID, l.GroupID, l.Protocol, string(upstreamProtocol), operation, diagnostics,
-			l.Model, l.UpstreamModel, channelID,
-			l.Stream, l.Status, l.HTTPStatus, l.Error,
+			cleanLogText(l.RequestID), l.UserID, l.APIKeyID, l.GroupID, cleanLogText(l.Protocol), cleanLogText(string(upstreamProtocol)), cleanLogText(operation), diagnostics,
+			cleanLogText(l.Model), cleanLogText(l.UpstreamModel), channelID,
+			l.Stream, cleanLogText(l.Status), l.HTTPStatus, cleanLogText(l.Error),
 			l.InputTokens, l.CacheReadTokens, l.CacheWriteTokens, l.OutputTokens, l.ReasoningTokens, l.UsageEstimated,
 			l.Prices.Input.String(), l.Prices.Output.String(), l.Prices.CacheRead.String(), l.Prices.CacheWrite.String(),
 			ratio.String(), l.Cost.String(),
-			l.Attempts, l.FirstByteMS, l.TotalMS, l.UpstreamResponseID, l.ChannelName, l.KeyName, l.PriceRule, l.GroupName, l.ClientIP, l.ReasoningEffort,
-			l.ServiceTier, l.ReadMS, l.UpstreamStartMS, failedIDs(l.FailedChannelIDs), channelKeyID, failedIDs(l.FailedKeyIDs), l.UpstreamHeaderMS, projectID,
+			l.Attempts, l.FirstByteMS, l.TotalMS, cleanLogText(l.UpstreamResponseID), cleanLogText(l.ChannelName), cleanLogText(l.KeyName),
+			cleanLogText(l.PriceRule), cleanLogText(l.GroupName), cleanLogText(l.ClientIP), cleanLogText(l.ReasoningEffort),
+			cleanLogText(l.ServiceTier), l.ReadMS, l.UpstreamStartMS, failedIDs(l.FailedChannelIDs), channelKeyID, failedIDs(l.FailedKeyIDs), l.UpstreamHeaderMS, projectID,
 		); err != nil {
 			return fmt.Errorf("写请求日志: %w", err)
 		}
@@ -413,7 +472,10 @@ func (s *Store) Reserve(ctx context.Context, userID int64, amount decimal.Decima
 		RETURNING LEAST($2::numeric, u.avail)::text, u.avail::text`, userID, amount.String()).Scan(&held, &available)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = s.Pool.QueryRow(ctx, `SELECT (balance - reserved)::text FROM users WHERE id = $1`, userID).Scan(&available)
-		return decimal.Zero, mustDecimal(available), err
+		if err != nil {
+			return decimal.Zero, decimal.Zero, err
+		}
+		return decimal.Zero, mustDecimal(available), nil
 	}
 	if err != nil {
 		return decimal.Zero, decimal.Zero, err
@@ -429,7 +491,10 @@ func (s *Store) RecentMaxCost(ctx context.Context, userID int64, model string) (
 	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(max(cost), 0)::text, count(*) FROM (
 		SELECT cost FROM request_logs WHERE user_id = $1 AND model = $2 AND status = 'success'
 		ORDER BY created_at DESC LIMIT 20) t`, userID, model).Scan(&maxCost, &n)
-	return mustDecimal(maxCost), n, err
+	if err != nil {
+		return decimal.Zero, 0, err
+	}
+	return mustDecimal(maxCost), n, nil
 }
 
 // ResetReservations 启动时清零所有冻结：单进程部署，上次进程里进行中的请求都已结束。

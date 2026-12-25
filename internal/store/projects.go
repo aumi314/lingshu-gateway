@@ -291,9 +291,11 @@ func (s *Store) ProjectMembers(ctx context.Context, id int64) ([]ProjectMember, 
 		var m ProjectMember
 		var week, total string
 		var limit *string
-		err := r.Scan(&m.UserID, &m.Username, &m.Status, &limit, &m.LimitPeriod, &week, &total, &m.CreatedAt)
+		if err := r.Scan(&m.UserID, &m.Username, &m.Status, &limit, &m.LimitPeriod, &week, &total, &m.CreatedAt); err != nil {
+			return m, err
+		}
 		m.PeriodLimit, m.PeriodSpent, m.TotalSpent = optDecimal(limit), mustDecimal(week), mustDecimal(total)
-		return m, err
+		return m, nil
 	})
 }
 

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -206,7 +208,7 @@ const Sessions = 4
 type Progress func(done, total int)
 
 // Run 执行一次检测。所有请求最多 6 个并发。
-func Run(ctx context.Context, call Caller, spec Spec, progress Progress) (*Report, error) {
+func Run(ctx context.Context, upstream Caller, spec Spec, progress Progress) (*Report, error) {
 	s, bs, err := Load()
 	if err != nil {
 		return nil, err
@@ -250,6 +252,16 @@ func Run(ctx context.Context, call Caller, spec Spec, progress Progress) (*Repor
 		}
 	}
 
+	// 在限流器内保护单次检测，解析异常也能归还并发名额并记录失败。
+	var call Caller = func(ctx context.Context, req Request) (result Call) {
+		defer func() {
+			if recover() != nil {
+				slog.Error("模型检测异常", "stack", string(debug.Stack()))
+				result = Call{Error: "检测响应解析异常", AttemptError: "upstream_error"}
+			}
+		}()
+		return upstream(ctx, req)
+	}
 	quality := !legacy && spec.Mode == ModeQuality
 	if quality {
 		call = withQualityThrottle(call)

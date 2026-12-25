@@ -17,6 +17,9 @@ import (
 	"github.com/aumi314/lingshu/internal/store"
 )
 
+// 单次检测的工具和内容块索引来自上游，限制稀疏索引能分配的空间。
+const maxProbeBlocks = 1024
+
 // probeUserAgent 是检测请求伪装成的客户端（Codex 命令行工具），避免中转认出检测流量、专门转给真模型。
 const probeUserAgent = "codex-tui/0.163.0 (Ubuntu 24.4.0; x86_64) WindowsTerminal (codex-tui; 0.163.0)"
 
@@ -109,7 +112,7 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(ch.BaseURLChat, "/")+upstreamPaths[usage.Chat], bytes.NewReader(raw))
 	if err != nil {
-		c.Error = err.Error()
+		c.Error = redactKeyText(err.Error(), ch.APIKey)
 		return c
 	}
 	hd := httpReq.Header
@@ -132,7 +135,7 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 	defer tracker.finish(&c, req, req.Effort, start)
 	resp, err := h.clientFor(ch.ProxyURL).Do(httpReq)
 	if err != nil {
-		c.Error = "连接失败: " + err.Error()
+		c.Error = "连接失败: " + redactKeyText(err.Error(), ch.APIKey)
 		c.AttemptError = probeReadError(ctx, err, "connection_error")
 		return c
 	}
@@ -169,7 +172,7 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 		if ev.Error != nil {
 			c.AttemptError = "upstream_error"
 			if qualityReasoning {
-				c.Error = truncate("上游报错: "+ev.Error.Message, 300)
+				c.Error = truncate(redactKeyText("上游报错: "+ev.Error.Message, ch.APIKey), 300)
 			}
 		}
 		if ev.ID != "" {
@@ -189,6 +192,10 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 				c.RecordVisible(m.Content, time.Since(start))
 				text.WriteString(m.Content)
 				for _, tc := range m.ToolCalls { // 流式里工具调用按 index 分片发，名字和参数要拼起来
+					if tc.Index < 0 || tc.Index >= maxProbeBlocks {
+						c.Error = "上游返回的工具调用索引超出范围"
+						continue
+					}
 					for len(tools) <= tc.Index {
 						tools = append(tools, &partial{})
 					}
@@ -210,7 +217,7 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 					c.AttemptError = probeReadError(ctx, err, "stream_interrupted")
 				}
 				if qualityReasoning && c.Error == "" && !errors.Is(err, io.EOF) {
-					c.Error = "读取流失败: " + err.Error()
+					c.Error = "读取流失败: " + redactKeyText(err.Error(), ch.APIKey)
 				}
 				break
 			}
@@ -235,7 +242,7 @@ func (h *Handler) probeChatOnce(ctx context.Context, ch *store.Channel, upstream
 			c.AttemptError = probeReadError(ctx, err, "read_error")
 		}
 		if qualityReasoning && err != nil {
-			c.Error = "读取响应失败: " + err.Error()
+			c.Error = "读取响应失败: " + redactKeyText(err.Error(), ch.APIKey)
 		}
 		tracker.ObserveBody(b)
 		parse(b)

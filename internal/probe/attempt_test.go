@@ -135,3 +135,20 @@ func TestLegacyQualityRuleSnapshotSurvives(t *testing.T) {
 		}
 	}
 }
+
+func TestRunContainsProbeParserPanic(t *testing.T) {
+	report, err := Run(t.Context(), func(context.Context, Request) Call {
+		panic("private detail")
+	}, Spec{Baseline: "gpt-6.1-sol", Mode: ModeQuality, Seed: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.StopReason != "preflight_failed" || len(report.Attempts) != 3 {
+		t.Fatalf("异常检测没有正常收尾: %s，%d 次尝试", report.StopReason, len(report.Attempts))
+	}
+	for _, c := range report.Calls {
+		if strings.Contains(c.Error, "private detail") {
+			t.Fatal("检测明细泄露了异常原文")
+		}
+	}
+}
