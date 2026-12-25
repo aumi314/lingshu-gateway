@@ -161,8 +161,11 @@ func (s *Server) setPreferences(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	prefs := map[string]string{}
+	var prefs map[string]string
 	json.Unmarshal(currentUser(r).Preferences, &prefs)
+	if prefs == nil {
+		prefs = map[string]string{}
+	}
 	for k, v := range in {
 		allowed, known := allowedPrefs[k]
 		if !known || !contains(allowed, v) {

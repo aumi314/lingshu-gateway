@@ -421,3 +421,44 @@ func TestStaticPages(t *testing.T) {
 		t.Errorf("未知接口应返回 JSON 404: %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestNullPreferences(t *testing.T) {
+	e := newEnv(t)
+	if err := e.store.SetPreferences(t.Context(), 2, json.RawMessage("null")); err != nil {
+		t.Fatal(err)
+	}
+	var prefs map[string]string
+	if status, body := e.login("bob").do("PUT", "/api/me/preferences", map[string]string{"theme": "dark"}, &prefs); status != 200 || prefs["theme"] != "dark" {
+		t.Fatalf("%d %s", status, body)
+	}
+}
+
+func TestPersonalLogErrorsHideChannels(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.store.Pool.Exec(t.Context(), `
+		INSERT INTO request_logs(request_id,user_id,protocol,model,status,channel_name,upstream_model,error,attempts) VALUES
+		('one',2,'chat','m','upstream_error','内部甲','隐藏模型','内部甲: HTTP 500 busy',1),
+		('many',2,'chat','m','upstream_error','内部乙: 线路','隐藏模型','内部甲: HTTP 429; 内部乙: 线路: HTTP 503 overloaded',2),
+		('legacy',2,'chat','m','upstream_error','','','旧渠道: connection refused',1),
+		('cut',2,'chat','m','upstream_error','内部乙','','内部甲: HTTP 500; 内部乙…',2),
+		('repeated',2,'chat','m','upstream_error','内部乙','','内部甲: HTTP 500; 内部乙: HTTP 500; 内部乙…',3),
+		('plain',2,'chat','m','rejected','','','请求错误: 请检查输入',0)`); err != nil {
+		t.Fatal(err)
+	}
+	user, admin := e.login("bob"), e.login("admin")
+	for _, query := range []string{"", "?type=all", "?type=request"} {
+		status, body := user.do("GET", "/api/me/logs"+query, nil, nil)
+		if status != 200 || strings.Contains(body, "内部") || strings.Contains(body, "旧渠道") || strings.Contains(body, "隐藏模型") {
+			t.Errorf("个人日志 %s 泄露渠道: %d %s", query, status, body)
+		}
+		for _, reason := range []string{"HTTP 500 busy", "HTTP 503 overloaded", "connection refused", "请求错误: 请检查输入"} {
+			if !strings.Contains(body, reason) {
+				t.Errorf("个人日志 %s 丢失错误 %s", query, reason)
+			}
+		}
+		status, body = admin.do("GET", "/api/admin/logs"+query, nil, nil)
+		if status != 200 || !strings.Contains(body, "内部甲: HTTP 429; 内部乙: 线路: HTTP 503 overloaded") || !strings.Contains(body, "旧渠道: connection refused") || !strings.Contains(body, "隐藏模型") {
+			t.Errorf("管理日志 %s 不完整: %d %s", query, status, body)
+		}
+	}
+}

@@ -294,7 +294,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, c *call) {
 	reserve := billing.Reserve(input, maxOutput, ordered[0].Prices, ordered[0].PriceRules, ratio, c.start)
 	// 有历史时按“最近 20 次里最贵的一次 × 2”封顶：公式按原始请求体估输入、缓存按全价，
 	// 长上下文 + 高缓存命中时会高估几十倍（实测 $1.22 对实际 $0.02），把余额不多的正常用户拦住
-	if recent, n, err := h.Store.RecentMaxCost(r.Context(), owner.UserID, req.model); err == nil && n > 0 {
+	if recent, n, err := h.Store.RecentMaxCost(r.Context(), owner.UserID, req.model); err != nil {
+		slog.Warn("查询历史费用失败，按公式预扣", "request_id", c.log.RequestID, "err", err)
+	} else if n > 0 {
 		reserve = decimal.Min(reserve, recent.Mul(decimal.NewFromInt(2)))
 	}
 	if c.fastMultiplier.IsPositive() {
@@ -585,6 +587,14 @@ func (c *call) useRoute(route store.Route, attempt int) {
 	c.gotResp = false
 }
 
+func logDiagnostics(items []bridge.Diagnostic) json.RawMessage {
+	if len(items) == 0 {
+		return nil
+	}
+	raw, _ := json.Marshal(items[:min(len(items), store.MaxLogDiagnostics)])
+	return raw
+}
+
 // attempt 向一个渠道发请求。返回 nil 表示响应已经交给客户端（或用户已断开），否则返回可重试的失败。
 func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route store.Route, req *request) *failure {
 	upstream := usage.Protocol(c.log.UpstreamProtocol)
@@ -617,7 +627,7 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 			return nil
 		}
 		body = converted.Body
-		c.log.ConversionDiagnostics, _ = json.Marshal(converted.Diagnostics)
+		c.log.ConversionDiagnostics = logDiagnostics(converted.Diagnostics)
 		c.fastMultiplier = decimal.Zero
 	}
 	if c.proto == usage.Messages && upstream == usage.Responses {
@@ -628,7 +638,7 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 			return nil
 		}
 		body = reverse.Body
-		c.log.ConversionDiagnostics, _ = json.Marshal(reverse.Diagnostics)
+		c.log.ConversionDiagnostics = logDiagnostics(reverse.Diagnostics)
 		c.fastMultiplier = decimal.Zero
 	}
 	c.body = body
@@ -690,13 +700,18 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 			return nil
 		}
 		h.Health.Record(route.ChannelID, router.Failure)
-		reason := "连接失败: " + err.Error()
+		reason := "连接失败: " + redactKeyText(err.Error(), route.APIKey)
 		if timedOut {
 			reason = fmt.Sprintf("%v 内没有响应", timeout)
 		}
 		return &failure{status: http.StatusBadGateway, reason: reason, msg: "上游暂时连不上，已经试过所有可用渠道，请稍后重试"}
 	}
 	defer resp.Body.Close()
+	for _, values := range resp.Header {
+		for i, value := range values {
+			values[i] = redactKeyText(value, route.APIKey)
+		}
+	}
 	c.gotResp = true
 	c.log.UpstreamHeaderMS = max(int(time.Since(c.start).Milliseconds()), 1)
 
@@ -773,7 +788,7 @@ func (h *Handler) relayBody(w http.ResponseWriter, c *call, route store.Route, r
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		h.Health.Record(route.ChannelID, router.Failure)
-		return &failure{status: http.StatusBadGateway, reason: "读取响应失败: " + err.Error(), msg: "读取上游响应失败，请稍后重试"}
+		return &failure{status: http.StatusBadGateway, reason: "读取响应失败: " + redactKeyText(err.Error(), route.APIKey), msg: "读取上游响应失败，请稍后重试"}
 	}
 	c.tracker.ObserveBody(body)
 	if c.proto == usage.SystemOne && !c.tracker.Terminal {
@@ -814,9 +829,8 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	c.tracker.ObserveEvent(first.Data)
 	if c.tracker.Failed {
 		h.Health.Record(route.ChannelID, router.Failure)
-		// 所有渠道都这样时，把这个协议原生的错误事件原样交给客户端
-		return &failure{status: resp.StatusCode, header: resp.Header.Clone(), body: first.Raw,
-			reason: "流的第一个事件就是错误: " + truncate(string(first.Data), 200)}
+		return &failure{status: resp.StatusCode, header: resp.Header.Clone(), body: redactKey(first.Raw, route.APIKey),
+			reason: "流的第一个事件就是错误: " + truncate(string(redactKey(first.Data, route.APIKey)), 200)}
 	}
 	if openCode != nil {
 		if err := openCode.sanitizeEvent(first.Data); err != nil {
@@ -832,6 +846,10 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	ev := first
 	for {
 		if !(injected && usage.IsUsageOnlyChatChunk(ev.Data)) { // 客户端没要 usage、是网关替它要的，不转发
+			// Chat 的 error 对象也可能出现在 HTTP 200 的流中。
+			if c.tracker.Failed || bytes.Contains(ev.Raw, []byte("error")) {
+				ev.Raw = redactKey(ev.Raw, route.APIKey)
+			}
 			if _, err := w.Write(ev.Raw); err != nil {
 				c.log.Status = "client_cancelled"
 				return nil
@@ -871,7 +889,7 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	case errors.Is(err, io.EOF):
 		c.log.Status, c.log.Error = "upstream_error", "上游流在正常结束前断开"
 	default:
-		c.log.Status, c.log.Error = "upstream_error", "读取上游流失败: "+err.Error()
+		c.log.Status, c.log.Error = "upstream_error", "读取上游流失败: "+redactKeyText(err.Error(), route.APIKey)
 	}
 	switch c.log.Status {
 	case "success":
@@ -963,11 +981,20 @@ func (c *call) settledUsage() (usage.Usage, bool) {
 	return u, false
 }
 
+const minRedactedKeyLength = 4
+
 func redactKey(b []byte, key string) []byte {
-	if len(key) < 8 {
+	if len(key) < minRedactedKeyLength || !bytes.Contains(b, []byte(key)) {
 		return b
 	}
 	return bytes.ReplaceAll(b, []byte(key), []byte("***"))
+}
+
+func redactKeyText(text, key string) string {
+	if len(key) < minRedactedKeyLength {
+		return text
+	}
+	return strings.ReplaceAll(text, key, "***")
 }
 
 func newRequestID() string {
@@ -975,10 +1002,11 @@ func newRequestID() string {
 }
 
 // truncate 按字节截到 n 以内。结果要写进数据库，必须是合法 UTF-8：切在多字节字符中间的残字节、
-// 上游原文里本来就有的非法字节都去掉，否则写日志被 PostgreSQL 拒绝，整笔结算回滚。
+// 直接去掉，上游原文里的非法字节替换成 U+FFFD。
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
-		return strings.ToValidUTF8(s, "")
+		return s
 	}
 	return strings.ToValidUTF8(s[:n], "") + "…"
 }

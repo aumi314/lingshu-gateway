@@ -571,3 +571,37 @@ func TestWSEndToEnd(t *testing.T) {
 		t.Fatal("WebSocket 这一轮没有记成功日志")
 	}
 }
+
+func TestWSNullResponseCancellation(t *testing.T) {
+	conn := &fakeWSConn{}
+	s := newWSTestSession(conn)
+	w := newWSResponseWriter(s, t.Context(), &wsGen{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	sse(w, `{"type":"response.created","response":{"id":"resp_1"}}`, `{"type":"response.in_progress","response":null}`)
+	w.finish(true)
+	frame := conn.waitEvents(t, 3)[2]
+	resp, _ := frame["response"].(map[string]any)
+	if frame["type"] != "response.completed" || resp["id"] != "resp_1" || resp["status"] != "cancelled" {
+		t.Fatalf("取消帧不完整: %v", frame)
+	}
+}
+
+func TestWSGenerationPanicReleasesSession(t *testing.T) {
+	conn := &fakeWSConn{}
+	s := newWSTestSession(conn)
+	s.handle = func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "panic") {
+			panic("private detail")
+		}
+		io.WriteString(w, `{"object":"response","id":"next"}`)
+	}
+	s.onFrame(t.Context(), []byte(`{"type":"response.create","model":"panic"}`))
+	if got := conn.waitEvents(t, 1)[0]; got["type"] != "error" || got["code"] != "server_error" || strings.Contains(got["message"].(string), "private detail") {
+		t.Fatalf("异常帧: %v", got)
+	}
+	s.onFrame(t.Context(), []byte(`{"type":"response.create","model":"ok"}`))
+	if got := conn.waitEvents(t, 2)[1]; got["type"] != "response.completed" {
+		t.Fatalf("下一轮失败: %v", got)
+	}
+}

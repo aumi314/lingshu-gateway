@@ -254,9 +254,10 @@ func (w *wsResponseWriter) sendError(errType, message, code string) {
 
 // sendCancelled 取消时给客户端一个终态帧，客户端才知道这轮结束了。
 func (w *wsResponseWriter) sendCancelled() {
-	resp := map[string]any{}
-	if len(w.lastResp) > 0 {
-		json.Unmarshal(w.lastResp, &resp)
+	var resp map[string]any
+	json.Unmarshal(w.lastResp, &resp)
+	if resp == nil {
+		resp = map[string]any{}
 	}
 	if resp["id"] == nil {
 		resp["id"] = w.responseID

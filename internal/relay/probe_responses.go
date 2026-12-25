@@ -100,7 +100,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(ch.BaseURLResponses, "/")+upstreamPaths[usage.Responses], bytes.NewReader(raw))
 	if err != nil {
-		c.Error = err.Error()
+		c.Error = redactKeyText(err.Error(), ch.APIKey)
 		return c
 	}
 	hd := httpReq.Header
@@ -135,7 +135,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 	defer tracker.finish(&c, req, effort, start)
 	resp, err := h.clientFor(ch.ProxyURL).Do(httpReq)
 	if err != nil {
-		c.Error = "连接失败: " + err.Error()
+		c.Error = "连接失败: " + redactKeyText(err.Error(), ch.APIKey)
 		c.AttemptError = probeReadError(ctx, err, "connection_error")
 		return c
 	}
@@ -229,10 +229,10 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 			if ev.Response.Error != nil {
 				msg += ": " + ev.Response.Error.Message
 			}
-			c.Error = truncate(msg, 300)
+			c.Error = truncate(redactKeyText(msg, ch.APIKey), 300)
 		case "error":
 			c.AttemptError = "upstream_error"
-			c.Error = truncate("上游在流中报错: "+ev.Message, 300)
+			c.Error = truncate(redactKeyText("上游在流中报错: "+ev.Message, ch.APIKey), 300)
 		}
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
@@ -244,7 +244,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 					c.AttemptError = probeReadError(ctx, err, "stream_interrupted")
 				}
 				if quality && c.Error == "" && !c.Done && !errors.Is(err, io.EOF) {
-					c.Error = "读取流失败: " + err.Error()
+					c.Error = "读取流失败: " + redactKeyText(err.Error(), ch.APIKey)
 				}
 				break
 			}
@@ -262,7 +262,7 @@ func (h *Handler) probeResponsesOnce(ctx context.Context, ch *store.Channel, ups
 			c.AttemptError = probeReadError(ctx, err, "read_error")
 		}
 		if quality && err != nil {
-			c.Error = "读取响应失败: " + err.Error()
+			c.Error = "读取响应失败: " + redactKeyText(err.Error(), ch.APIKey)
 		}
 		tracker.ObserveBody(b)
 		var r struct {

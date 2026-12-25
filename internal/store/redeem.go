@@ -77,9 +77,11 @@ func (s *Store) ListRedeemCodes(ctx context.Context) ([]RedeemCode, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RedeemCode, error) {
 		var c RedeemCode
 		var amount string
-		err := r.Scan(&c.ID, &c.Prefix, &amount, &c.Note, &c.ExpiresAt, &c.CreatedAt, &c.UsedBy, &c.UsedAt, &c.RevokedAt)
+		if err := r.Scan(&c.ID, &c.Prefix, &amount, &c.Note, &c.ExpiresAt, &c.CreatedAt, &c.UsedBy, &c.UsedAt, &c.RevokedAt); err != nil {
+			return c, err
+		}
 		c.Amount = mustDecimal(amount)
-		return c, err
+		return c, nil
 	})
 }
 

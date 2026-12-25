@@ -47,7 +47,7 @@ type Balance map[string]decimal.Decimal
 func (h *Handler) FetchBalance(ctx context.Context, template, baseURL, apiKey, proxy string) (Balance, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("渠道地址不对: %q", baseURL)
+		return nil, fmt.Errorf("渠道地址不对: %q", redactKeyText(baseURL, apiKey))
 	}
 	origin := u.Scheme + "://" + u.Host
 	var path string
@@ -75,7 +75,7 @@ func (h *Handler) FetchBalance(ctx context.Context, template, baseURL, apiKey, p
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	resp, err := h.clientFor(proxy).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("连不上 %s: %v", u.Host, err)
+		return nil, fmt.Errorf("连不上 %s: %s", u.Host, redactKeyText(err.Error(), apiKey))
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -93,7 +93,7 @@ func (h *Handler) FetchBalance(ctx context.Context, template, baseURL, apiKey, p
 			} `json:"balance_infos"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil || len(out.BalanceInfos) == 0 {
-			return nil, fmt.Errorf("看不懂返回内容: %s", truncate(string(raw), 200))
+			return nil, fmt.Errorf("看不懂返回内容: %s", truncate(string(redactKey(raw, apiKey)), 200))
 		}
 		b := Balance{}
 		for _, info := range out.BalanceInfos {
@@ -129,7 +129,7 @@ func (h *Handler) FetchBalance(ctx context.Context, template, baseURL, apiKey, p
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil || out.Data == nil {
-			return nil, fmt.Errorf("看不懂返回内容: %s", truncate(string(raw), 200))
+			return nil, fmt.Errorf("看不懂返回内容: %s", truncate(string(redactKey(raw, apiKey)), 200))
 		}
 		return Balance{"USD": out.Data.TotalCredits.Sub(out.Data.TotalUsage)}, nil
 	default: // moonshot
@@ -140,7 +140,7 @@ func (h *Handler) FetchBalance(ctx context.Context, template, baseURL, apiKey, p
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil || out.Data == nil {
-			return nil, fmt.Errorf("看不懂返回内容: %s", truncate(string(raw), 200))
+			return nil, fmt.Errorf("看不懂返回内容: %s", truncate(string(redactKey(raw, apiKey)), 200))
 		}
 		// 中国站（moonshot.cn）记人民币，国际站（moonshot.ai）记美元
 		cur := "USD"
@@ -167,14 +167,17 @@ func (h *Handler) newAPIBalance(ctx context.Context, origin, apiKey, proxy strin
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		resp, err := h.clientFor(proxy).Do(req)
 		if err != nil {
-			return fmt.Errorf("连不上 %s: %v", origin, err)
+			return fmt.Errorf("连不上 %s: %s", origin, redactKeyText(err.Error(), apiKey))
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(redactKey(raw, apiKey)), 200))
 		}
-		return json.Unmarshal(raw, out)
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("看不懂返回内容: %s", truncate(redactKeyText(err.Error(), apiKey), 200))
+		}
+		return nil
 	}
 	var token struct {
 		Code bool `json:"code"`

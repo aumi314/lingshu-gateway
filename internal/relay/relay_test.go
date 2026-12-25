@@ -1096,3 +1096,103 @@ func TestChannelStatsCountFailover(t *testing.T) {
 		t.Errorf("缓存统计: %d / %d", s.CacheRead, s.InputTokens)
 	}
 }
+
+func TestNullStreamOptions(t *testing.T) {
+	req, err := parseRequest([]byte(`{"model":"m","stream":true,"stream_options":null}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, injected := req.bodyFor(usage.Chat, "m", false)
+	if !injected || !strings.Contains(string(body), `"stream_options":{"include_usage":true}`) {
+		t.Fatalf("未注入 usage: %s", body)
+	}
+}
+
+func TestRecentMaxCostFailureUsesFormula(t *testing.T) {
+	e := newEnv(t)
+	// 只让按时间查询历史价格失败，日志写入仍有默认时间。
+	if _, err := e.store.Pool.Exec(t.Context(), `ALTER TABLE request_logs RENAME COLUMN created_at TO test_created_at`); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"model":"std-chat","max_tokens":42}`
+	e.upstream = func(w http.ResponseWriter, r *http.Request) {
+		var held decimal.Decimal
+		err := e.store.Pool.QueryRow(r.Context(), `SELECT reserved FROM users WHERE id=1`).Scan(&held)
+		want := decimal.NewFromInt(usage.EstimateRequest([]byte(body)) + 42*2).Shift(-6)
+		if err != nil || !held.Equal(want) {
+			t.Errorf("实际冻结 %s，期望 %s: %v", held, want, err)
+		}
+		io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
+	}
+	resp := e.post("/v1/chat/completions", body, nil)
+	resp.Body.Close()
+	if l := e.waitLog(resp.Header.Get("X-Lingshu-Request-Id")); resp.StatusCode != 200 || l.Status != "success" {
+		t.Fatalf("历史价查询失败影响请求: %d %s", resp.StatusCode, l.Status)
+	}
+}
+
+func TestRedactKeyLength(t *testing.T) {
+	for key, want := range map[string]string{"": "bad k123", "k": "bad k123", "k123": "bad ***"} {
+		if string(redactKey([]byte("bad k123"), key)) != want || redactKeyText("bad k123", key) != want {
+			t.Errorf("长度 %d 的 key 脱敏错误", len(key))
+		}
+	}
+}
+
+func TestNativeSSEKeyRedaction(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.store.Pool.Exec(t.Context(), `UPDATE channel_keys SET api_key='k123'; UPDATE groups SET retry_count=0`); err != nil {
+		t.Fatal(err)
+	}
+	e.upstream = func(w http.ResponseWriter, r *http.Request) {
+		problem := `{"type":"error","error":{"message":"bad k123"}}`
+		switch r.Header.Get("X-Case") {
+		case "mid":
+			sse(w, `{"type":"message_start","message":{"id":"abc"}}`, problem)
+		case "chat":
+			sse(w, `{"error":{"message":"bad k123"}}`)
+		default:
+			sse(w, problem)
+		}
+	}
+	for _, when := range []string{"first", "mid", "chat"} {
+		path, body := "/v1/messages", `{"model":"std-msg","stream":true}`
+		if when == "chat" {
+			path, body = "/v1/chat/completions", `{"model":"std-chat","stream":true}`
+		}
+		resp := e.post(path, body, map[string]string{"X-Case": when})
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		l := e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
+		if strings.Contains(string(got)+l.Error, "k123") || !strings.Contains(string(got), "bad ***") || when == "first" && !strings.Contains(l.Error, "bad ***") {
+			t.Errorf("%s 错误事件或日志未脱敏: %s %s", when, got, l.Error)
+		}
+	}
+}
+
+func TestErrorResponseHeaders(t *testing.T) {
+	e := newEnv(t)
+	sensitive := []string{"Authorization", "X-Api-Key", "Set-Cookie", "Proxy-Authorization", "Proxy-Authenticate", "WWW-Authenticate", "Cookie", "X-Auth-Token"}
+	e.upstream = func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range sensitive {
+			w.Header().Set(name, "private")
+		}
+		w.Header().Set("Retry-After", "5")
+		w.Header().Set("X-Request-Id", "id")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Debug", "echo "+upstreamKey)
+		w.WriteHeader(400)
+		io.WriteString(w, `{"error":"bad request"}`)
+	}
+	resp := e.post("/v1/chat/completions", `{"model":"std-chat"}`, nil)
+	resp.Body.Close()
+	e.waitLog(resp.Header.Get("X-Lingshu-Request-Id"))
+	for _, name := range sensitive {
+		if resp.Header.Get(name) != "" {
+			t.Errorf("透出了 %s", name)
+		}
+	}
+	if resp.StatusCode != 400 || resp.Header.Get("Retry-After") != "5" || resp.Header.Get("X-Request-Id") != "id" || resp.Header.Get("Content-Type") != "application/json" || strings.Contains(resp.Header.Get("X-Debug"), upstreamKey) {
+		t.Error("诊断头过滤错误")
+	}
+}

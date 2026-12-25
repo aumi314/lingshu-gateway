@@ -277,6 +277,33 @@ func (s *Server) myLogs(w http.ResponseWriter, r *http.Request) {
 	s.writeLogs(w, r, f, false)
 }
 
+// 重试日志只保存最后一个渠道的名称快照。个人页只取最后一次的原因，避免带出之前的渠道。
+func hideChannel(entry *store.LogEntry) {
+	name := entry.ChannelName
+	entry.ChannelName, entry.UpstreamModel = "", ""
+	if entry.Error == "" || entry.Status != "upstream_error" || json.Valid([]byte(entry.Error)) {
+		return
+	}
+	last := strings.LastIndex(entry.Error, "; ")
+	reason := entry.Error
+	if last >= 0 {
+		reason = reason[last+2:]
+	}
+	if text, ok := strings.CutPrefix(reason, name+": "); name != "" && ok {
+		entry.Error = text
+		return
+	}
+	if last >= 0 || entry.Attempts > 1 || strings.HasSuffix(reason, "…") {
+		// 截断的重试记录可能只剩半个渠道名。
+		entry.Error = "上游请求失败，请稍后重试"
+		return
+	}
+	// 早期的名称快照可能为空，或关联的渠道后来改过名。
+	if _, text, ok := strings.Cut(reason, ": "); ok {
+		entry.Error = text
+	}
+}
+
 func (s *Server) writeLogs(w http.ResponseWriter, r *http.Request, f store.LogFilter, admin bool) {
 	if f.Type == "operation" {
 		logs, sum, total, err := s.Store.ListOperations(r.Context(), f, !admin)
@@ -296,7 +323,7 @@ func (s *Server) writeLogs(w http.ResponseWriter, r *http.Request, f store.LogFi
 		if !admin {
 			for i := range logs {
 				if logs[i].LogEntry != nil {
-					logs[i].ChannelName, logs[i].UpstreamModel = "", ""
+					hideChannel(logs[i].LogEntry)
 				}
 			}
 		}
@@ -316,7 +343,7 @@ func (s *Server) writeLogs(w http.ResponseWriter, r *http.Request, f store.LogFi
 	if !admin {
 		// 渠道和上游模型是运维信息，用户端不展示
 		for i := range logs {
-			logs[i].ChannelName, logs[i].UpstreamModel = "", ""
+			hideChannel(&logs[i])
 		}
 	}
 	models, err := s.Store.LogModels(r.Context(), f.UserID)

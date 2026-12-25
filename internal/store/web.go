@@ -279,9 +279,11 @@ func (s *Store) BalanceAdjustments(ctx context.Context, userID int64) ([]Balance
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (BalanceAdjustment, error) {
 		var b BalanceAdjustment
 		var amount, after string
-		err := r.Scan(&b.ID, &amount, &after, &b.Operator, &b.Note, &b.CreatedAt)
+		if err := r.Scan(&b.ID, &amount, &after, &b.Operator, &b.Note, &b.CreatedAt); err != nil {
+			return b, err
+		}
 		b.Amount, b.BalanceAfter = mustDecimal(amount), mustDecimal(after)
-		return b, err
+		return b, nil
 	})
 }
 
@@ -388,9 +390,11 @@ func scanGroups(rows pgx.Rows, err error) ([]Group, error) {
 		var g Group
 		var ratio string
 		g.RetryCount = new(int)
-		err := r.Scan(&g.ID, &g.Name, &ratio, &g.Enabled, &g.IsPublic, &g.UserGroupIDs, &g.Description, g.RetryCount, &g.IsCollection, &g.MemberIDs)
+		if err := r.Scan(&g.ID, &g.Name, &ratio, &g.Enabled, &g.IsPublic, &g.UserGroupIDs, &g.Description, g.RetryCount, &g.IsCollection, &g.MemberIDs); err != nil {
+			return g, err
+		}
 		g.Ratio = mustDecimal(ratio)
-		return g, err
+		return g, nil
 	})
 }
 
@@ -535,10 +539,12 @@ func (s *Store) ListModels(ctx context.Context) ([]Model, error) {
 		var m Model
 		var in, out, cr, cw string
 		var fast *string
-		err := r.Scan(&m.ID, &m.Name, &in, &out, &cr, &cw, &m.PriceRules, &fast)
+		if err := r.Scan(&m.ID, &m.Name, &in, &out, &cr, &cw, &m.PriceRules, &fast); err != nil {
+			return m, err
+		}
 		m.InputPrice, m.OutputPrice, m.CacheReadPrice, m.CacheWritePrice = mustDecimal(in), mustDecimal(out), mustDecimal(cr), mustDecimal(cw)
 		m.FastMultiplier = optDecimal(fast)
-		return m, err
+		return m, nil
 	})
 }
 
@@ -628,18 +634,18 @@ func (s *Store) PricedModels(ctx context.Context, groupIDs []int64) ([]PricedMod
 		var p PricedModel
 		var in, out, cr, cw, ratio string
 		var fast *string
-		err := r.Scan(&p.GroupID, &p.Name, &p.Protocols, &p.NativeProtocols, &p.BridgedProtocols, &in, &out, &cr, &cw, &p.PriceRules, &ratio, &fast)
+		if err := r.Scan(&p.GroupID, &p.Name, &p.Protocols, &p.NativeProtocols, &p.BridgedProtocols, &in, &out, &cr, &cw, &p.PriceRules, &ratio, &fast); err != nil {
+			return p, err
+		}
 		p.FastMultiplier = optDecimal(fast)
 		p.Input, p.Output, p.CacheRead, p.CacheWrite = mustDecimal(in), mustDecimal(out), mustDecimal(cr), mustDecimal(cw)
-		if err == nil {
-			k := mustDecimal(ratio)
-			for i, rule := range p.PriceRules {
-				rule.Input, rule.Output = rule.Input.Mul(k), rule.Output.Mul(k)
-				rule.CacheRead, rule.CacheWrite = rule.CacheRead.Mul(k), rule.CacheWrite.Mul(k)
-				p.PriceRules[i] = rule
-			}
+		k := mustDecimal(ratio)
+		for i, rule := range p.PriceRules {
+			rule.Input, rule.Output = rule.Input.Mul(k), rule.Output.Mul(k)
+			rule.CacheRead, rule.CacheWrite = rule.CacheRead.Mul(k), rule.CacheWrite.Mul(k)
+			p.PriceRules[i] = rule
 		}
-		return p, err
+		return p, nil
 	})
 }
 

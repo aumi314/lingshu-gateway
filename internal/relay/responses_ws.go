@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -186,11 +187,13 @@ func (s *wsSession) startCreate(ctx context.Context, frame map[string]json.RawMe
 	go func() {
 		defer func() {
 			cancel()
-			s.mu.Lock()
-			if s.active == gen {
-				s.active = nil
+			s.releaseGeneration(gen)
+			if recover() != nil {
+				slog.Error("WebSocket 生成异常", "stack", string(debug.Stack()))
+				errCtx, stop := context.WithTimeout(ctx, wsFrameWriteTimeout)
+				defer stop()
+				s.sendError(errCtx, "server_error", "生成异常，请重试", "server_error")
 			}
-			s.mu.Unlock()
 		}()
 		s.runCreate(frameCtx, frame, gen)
 	}()

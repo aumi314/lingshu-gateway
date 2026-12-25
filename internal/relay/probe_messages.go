@@ -102,7 +102,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(ch.BaseURLMessages, "/")+upstreamPaths[usage.Messages], bytes.NewReader(raw))
 	if err != nil {
-		c.Error = err.Error()
+		c.Error = redactKeyText(err.Error(), ch.APIKey)
 		return c
 	}
 	hd := httpReq.Header
@@ -135,7 +135,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 	defer tracker.finish(&c, req, req.Effort, start)
 	resp, err := h.clientFor(ch.ProxyURL).Do(httpReq)
 	if err != nil {
-		c.Error = "连接失败: " + err.Error()
+		c.Error = "连接失败: " + redactKeyText(err.Error(), ch.APIKey)
 		c.AttemptError = probeReadError(ctx, err, "connection_error")
 		return c
 	}
@@ -213,6 +213,10 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 		if json.Unmarshal(data, &ev) != nil || ev.Type == "" {
 			return
 		}
+		if strings.HasPrefix(ev.Type, "content_block_") && (ev.Index < 0 || ev.Index >= maxProbeBlocks) {
+			c.Error = "上游返回的内容块索引超出范围"
+			return
+		}
 		if stream != nil {
 			stream.observe(ev.Type, data, ev.Message.ID != "")
 		}
@@ -257,7 +261,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 			c.Done = true
 		case "error": // 已经回了 200 再在流里报错（上下文超长、过载等）：算请求失败，不当成模型答错
 			c.AttemptError = "upstream_error"
-			c.Error = truncate("上游在流中报错: "+ev.Error.Type+" "+ev.Error.Message, 300)
+			c.Error = truncate(redactKeyText("上游在流中报错: "+ev.Error.Type+" "+ev.Error.Message, ch.APIKey), 300)
 		}
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
@@ -269,7 +273,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 					c.AttemptError = probeReadError(ctx, err, "stream_interrupted")
 				}
 				if quality && c.Error == "" && !c.Done && !errors.Is(err, io.EOF) {
-					c.Error = "读取流失败: " + err.Error()
+					c.Error = "读取流失败: " + redactKeyText(err.Error(), ch.APIKey)
 				}
 				break
 			}
@@ -290,7 +294,7 @@ func (h *Handler) ProbeMessages(ctx context.Context, ch *store.Channel, upstream
 			c.AttemptError = probeReadError(ctx, err, "read_error")
 		}
 		if qualityReasoning && err != nil {
-			c.Error = "读取响应失败: " + err.Error()
+			c.Error = "读取响应失败: " + redactKeyText(err.Error(), ch.APIKey)
 		}
 		tracker.ObserveBody(b)
 		var body struct {

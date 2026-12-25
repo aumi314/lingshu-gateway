@@ -406,9 +406,11 @@ func (s *Store) ListAPIKeys(ctx context.Context, userID int64) ([]APIKey, error)
 		var k APIKey
 		var limit *string
 		var used string
-		err := r.Scan(&k.ID, &k.Name, &k.Prefix, &k.GroupID, &k.GroupName, &limit, &used, &k.Enabled, &k.LastUsedAt, &k.CreatedAt, &k.ExpiresAt, &k.ProjectID, &k.ProjectName)
+		if err := r.Scan(&k.ID, &k.Name, &k.Prefix, &k.GroupID, &k.GroupName, &limit, &used, &k.Enabled, &k.LastUsedAt, &k.CreatedAt, &k.ExpiresAt, &k.ProjectID, &k.ProjectName); err != nil {
+			return k, err
+		}
 		k.QuotaLimit, k.QuotaUsed = optDecimal(limit), mustDecimal(used)
-		return k, err
+		return k, nil
 	})
 }
 
@@ -607,16 +609,18 @@ func (s *Store) ListLogs(ctx context.Context, f LogFilter) ([]LogEntry, LogSumma
 	logs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (LogEntry, error) {
 		var e LogEntry
 		var ratio, cost, inPrice, outPrice string
-		err := r.Scan(&e.ID, &e.RequestID, &e.Username, &e.KeyName, &e.GroupName, &e.Protocol, &e.Model,
+		if err := r.Scan(&e.ID, &e.RequestID, &e.Username, &e.KeyName, &e.GroupName, &e.Protocol, &e.Model,
 			&e.UpstreamProtocol, &e.Operation, &e.ConversionDiagnostics,
 			&e.UpstreamModel, &e.ChannelName, &e.Stream, &e.Status, &e.HTTPStatus, &e.Error,
 			&e.InputTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.OutputTokens, &e.ReasoningTokens,
 			&e.UsageEstimated, &ratio, &cost, &e.Attempts, &e.FirstByteMS, &e.TotalMS, &e.CreatedAt,
 			&e.PriceRule, &inPrice, &outPrice, &e.ClientIP, &e.ReasoningEffort, &e.ServiceTier,
-			&e.ReadMS, &e.UpstreamStartMS)
+			&e.ReadMS, &e.UpstreamStartMS); err != nil {
+			return e, err
+		}
 		e.GroupRatio, e.Cost = mustDecimal(ratio), mustDecimal(cost)
 		e.InputPrice, e.OutputPrice = mustDecimal(inPrice), mustDecimal(outPrice)
-		return e, err
+		return e, nil
 	})
 	return logs, sum, err
 }

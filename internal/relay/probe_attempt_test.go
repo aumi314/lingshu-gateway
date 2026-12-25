@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/aumi314/lingshu/internal/probe"
@@ -84,5 +85,65 @@ func TestProbeAttemptMessagesCacheWrite(t *testing.T) {
 	}
 	if tokens, present := counts.Fields["output_tokens_details.thinking_tokens"]; !present || tokens != nil {
 		t.Fatalf("显式 null 应和缺字段区分: %+v", counts.Fields)
+	}
+}
+
+func TestProbeUntrustedIndices(t *testing.T) {
+	ch := &store.Channel{BaseURLChat: "http://up.invalid", BaseURLMessages: "http://up.invalid"}
+	for _, index := range []string{"-1", "100000000"} {
+		chat := `data: {"choices":[{"delta":{"tool_calls":[{"index":` + index + `,"function":{"name":"bad"}},{"index":0,"function":{"name":"good"}}]}}]}
+
+data: [DONE]
+
+`
+		messages := `data: {"type":"content_block_start","index":` + index + `,"content_block":{"type":"tool_use","name":"bad"}}
+
+data: {"type":"content_block_delta","index":` + index + `,"delta":{"type":"input_json_delta","partial_json":"bad"}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"good"}}
+
+data: {"type":"message_stop"}
+
+`
+		h := fakeProbeHandler(fakeProbeClient{contentType: "text/event-stream", body: chat})
+		c := h.ProbeChat(t.Context(), ch, "m", "s", probe.Request{})
+		h = fakeProbeHandler(fakeProbeClient{contentType: "text/event-stream", body: messages})
+		m := h.ProbeMessages(t.Context(), ch, "m", "s", probe.Request{})
+		for _, result := range []probe.Call{c, m} {
+			if len(result.ToolCalls) != 1 || result.ToolCalls[0].Name != "good" || result.ToolCalls[0].Arguments != "" {
+				t.Errorf("索引 %s 影响了有效工具: %v", index, result.ToolCalls)
+			}
+		}
+	}
+}
+
+func TestProbeAndBalanceErrorRedaction(t *testing.T) {
+	ch := &store.Channel{BaseURLChat: "http://up.invalid", BaseURLMessages: "http://up.invalid", BaseURLResponses: "http://up.invalid", APIKey: "k123"}
+	for _, tc := range []struct{ protocol, event string }{
+		{"chat", `{"error":{"message":"bad k123"}}`},
+		{"messages", `{"type":"error","error":{"message":"bad k123"}}`},
+		{"responses", `{"type":"error","message":"bad k123"}`},
+		{"responses", `{"type":"response.failed","response":{"error":{"message":"bad k123"}}}`},
+	} {
+		h := fakeProbeHandler(fakeProbeClient{contentType: "text/event-stream", body: "data: " + tc.event + "\n\n"})
+		send := h.ProbeChat
+		switch tc.protocol {
+		case "messages":
+			send = h.ProbeMessages
+		case "responses":
+			send = h.ProbeResponses
+		}
+		var recorded string
+		result := send(t.Context(), ch, "m", "s", probe.Request{Item: "reasoning", DisguiseSet: true, FullDisguise: true, OnAttempt: func(c probe.Call, _ string) { recorded = c.Error }})
+		if !strings.Contains(result.Error, "bad ***") || recorded != result.Error {
+			t.Errorf("%s 检测报错未脱敏", tc.protocol)
+		}
+	}
+	for _, template := range BalanceTemplates {
+		h := fakeProbeHandler(fakeProbeClient{contentType: "application/json", body: `{"error":"k123","code":true,"data":{"total_available":"k123","total_credits":"k123","available_balance":"k123"},"hard_limit_usd":"k123"}`})
+		_, err := h.FetchBalance(t.Context(), template, ch.BaseURLChat, ch.APIKey, "")
+		if err == nil || strings.Contains(err.Error(), ch.APIKey) {
+			t.Errorf("%s 余额报错未脱敏", template)
+		}
 	}
 }
