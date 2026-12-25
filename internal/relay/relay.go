@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +56,8 @@ type Handler struct {
 	StreamHeaderTimeout time.Duration
 	BodyHeaderTimeout   time.Duration
 	RetryBudget         time.Duration // 换渠道重试的总时限，见 router.RetryBudget
+	ProbeWaitTimeout    time.Duration
+	uploadStallTimeout  time.Duration
 
 	bodies      *bodyGate
 	bodyWait    time.Duration
@@ -69,16 +70,6 @@ type Handler struct {
 	proxies proxyClients
 }
 
-// newTransport 是上游请求用的连接设置。每个代理各建一个全新的 Transport，
-// 不要 Clone 用过的 Transport：克隆会带上已经协商好的 HTTP/2 设置，经代理时会把 HTTP/2 响应当 HTTP/1.1 读。
-func newTransport(proxy func(*http.Request) (*url.URL, error)) *http.Transport {
-	return &http.Transport{
-		Proxy:               proxy,
-		IdleConnTimeout:     90 * time.Second,
-		MaxIdleConnsPerHost: 32,
-	}
-}
-
 func NewHandler(s *store.Store) *Handler {
 	return &Handler{
 		Store:  s,
@@ -89,6 +80,8 @@ func NewHandler(s *store.Store) *Handler {
 		StreamHeaderTimeout: 45 * time.Second,
 		BodyHeaderTimeout:   5 * time.Minute,
 		RetryBudget:         router.RetryBudget,
+		ProbeWaitTimeout:    10 * time.Second,
+		uploadStallTimeout:  90 * time.Second,
 		limits:              newLimiter(),
 		bodies:              requestBodies,
 		bodyWait:            20 * time.Second,
@@ -106,6 +99,7 @@ type call struct {
 	tracker        *usage.Tracker
 	trace          []store.AttemptTrace
 	upstreamStatus int
+	chVer, keyVer  uint64
 	body           []byte // 客户端原始请求体，上游没给 usage 时用来估算输入
 	// 对话留存：开关打开时记下客户端原始请求体（body 会被换成发往上游的版本）、会话编号和客户端收到的回复
 	clientBody []byte
@@ -540,6 +534,7 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 	out := &attemptWriter{ResponseWriter: w}
 	var last *failure
 	var reasons []string
+	var probeWaitUntil time.Time
 	keysTried := map[int64]int{}
 	chFails, n := 0, 0
 	for i := 0; i < len(usable); i++ {
@@ -553,9 +548,21 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 		if n > 0 && time.Since(c.start) > h.RetryBudget {
 			break
 		}
+		release := h.acquireKey(r.Context(), usable[i:], skip, fallback, &probeWaitUntil)
+		if release == nil {
+			if r.Context().Err() != nil {
+				c.log.Status, c.log.CancelReason = "client_cancelled", "retry_wait"
+				return
+			}
+			continue
+		}
+		if n > 0 && time.Since(c.start) > h.RetryBudget {
+			release(false)
+			break
+		}
 		n++
 		c.useRoute(route, n)
-		f := h.attempt(out, r, c, route, req)
+		f := h.attempt(out, r, c, route, req, release)
 		if f != nil {
 			f.reason = redactKeyText(f.reason, route.APIKey)
 			f.msg = redactKeyText(f.msg, route.APIKey)
@@ -681,7 +688,10 @@ func logDiagnostics(items []bridge.Diagnostic) json.RawMessage {
 }
 
 // attempt 向一个渠道发请求。返回 nil 表示响应已经交给客户端（或用户已断开），否则返回可重试的失败。
-func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route store.Route, req *request) *failure {
+func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route store.Route, req *request, release func(bool)) *failure {
+	defer release(false)
+	c.chVer = h.Health.Version(route.ChannelID)
+	c.keyVer = h.Keys.Version(route.KeyID)
 	upstream := usage.Protocol(c.log.UpstreamProtocol)
 	c.fastMultiplier = decimal.Zero
 	c.log.ServiceTier = ""
@@ -737,7 +747,7 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 	if r.URL.RawQuery != "" && reverse == nil {
 		url += "?" + r.URL.RawQuery // Claude Code 会带 ?beta=true
 	}
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return &failure{status: http.StatusInternalServerError, reason: "构造请求失败", msg: "构造上游请求失败: " + err.Error()}
 	}
@@ -758,27 +768,18 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 			c.reject(w, http.StatusBadRequest, err.Error())
 			return nil
 		}
-		upReq.Body = io.NopCloser(bytes.NewReader(body))
-		upReq.ContentLength = int64(len(body))
-		upReq.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 	}
 
 	timeout := h.BodyHeaderTimeout
 	if req.stream || openCode != nil || converted != nil || reverse != nil {
 		timeout = h.StreamHeaderTimeout
 	}
-	timer := time.AfterFunc(timeout, cancel)
 	c.log.UpstreamStartMS = max(int(time.Since(c.start).Milliseconds()), 1) // 换渠道时以最后一次为准
 	client := h.clientFor(route.ProxyURL)
 	if route.Template == openCodeTemplate {
 		client = h.openCodeClientFor(route.ProxyURL)
 	}
-	resp, err := client.Do(upReq)
-	timedOut := !timer.Stop()
-	if err == nil && timedOut {
-		resp.Body.Close()
-		err = context.DeadlineExceeded
-	}
+	resp, client, err := h.sendUpstream(client, upReq, body, timeout)
 	if err != nil {
 		if r.Context().Err() != nil {
 			c.log.Status, c.log.CancelReason = "client_cancelled", "before_header"
@@ -786,12 +787,15 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 		}
 		h.Health.Record(route.ChannelID, router.Failure)
 		reason := "连接失败: " + redactKeyText(err.Error(), route.APIKey)
-		if timedOut {
+		if errors.Is(err, context.DeadlineExceeded) {
 			reason = fmt.Sprintf("%v 内没有响应", timeout)
 		}
 		return &failure{status: http.StatusBadGateway, reason: reason, msg: "上游暂时连不上，已经试过所有可用渠道，请稍后重试"}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 400 {
+		release(true)
+	}
 	c.upstreamStatus = resp.StatusCode
 	c.log.UpstreamHeaderMS = max(int(time.Since(c.start).Milliseconds()), 1)
 	for _, values := range resp.Header {
@@ -807,6 +811,9 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 			return nil
 		}
 		raw = redactKey(raw, route.APIKey)
+		if regionFresh(raw) {
+			client.CloseIdleConnections()
+		}
 		action := router.ClassifyError(resp.StatusCode, raw, converted != nil || reverse != nil)
 		body := raw
 		if converted != nil {
@@ -825,6 +832,7 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 			return nil
 		case router.RetryKey:
 			h.Keys.Fail(route.KeyID, resp.StatusCode, retryAfter(resp.Header), fmt.Sprintf("HTTP %d %s", resp.StatusCode, truncate(string(raw), 120)))
+			release(false)
 		case router.RetryChannel:
 			h.Health.Record(route.ChannelID, router.Failure)
 		}
@@ -863,6 +871,11 @@ func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route stor
 	return h.relayBody(w, r, c, route, resp)
 }
 
+func (h *Handler) recordSuccess(c *call, route store.Route) {
+	h.Health.RecordVersion(route.ChannelID, router.Success, c.chVer)
+	h.Keys.OKVersion(route.KeyID, c.keyVer)
+}
+
 func (h *Handler) relayBody(w http.ResponseWriter, r *http.Request, c *call, route store.Route, resp *http.Response) *failure {
 	body, err := readResponseBody(resp.Body)
 	if err != nil {
@@ -878,8 +891,7 @@ func (h *Handler) relayBody(w http.ResponseWriter, r *http.Request, c *call, rou
 		h.Health.Record(route.ChannelID, router.Failure)
 		return &failure{status: http.StatusBadGateway, reason: "无效的 " + string(c.proto) + " 响应", msg: "上游没有返回有效结果，请稍后重试"}
 	}
-	h.Health.Record(route.ChannelID, router.Success)
-	h.Keys.OK(route.KeyID)
+	h.recordSuccess(c, route)
 	copyResponseHeaders(w.Header(), resp.Header)
 	c.log.HTTPStatus = resp.StatusCode
 	w.WriteHeader(resp.StatusCode)
@@ -979,8 +991,7 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	}
 	switch c.log.Status {
 	case "success":
-		h.Health.Record(route.ChannelID, router.Success)
-		h.Keys.OK(route.KeyID)
+		h.recordSuccess(c, route)
 	case "upstream_error":
 		h.Health.Record(route.ChannelID, router.Failure)
 	}

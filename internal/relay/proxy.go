@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 渠道级代理：填了代理地址的渠道走代理，其他渠道直连。
@@ -28,8 +29,39 @@ func ValidateProxyURL(s string) error {
 }
 
 type proxyClients struct {
-	mu      sync.Mutex
-	clients map[string]*http.Client
+	mu        sync.Mutex
+	clients   map[string]*http.Client
+	uploads   map[*http.Client]*http.Client
+	slowUntil map[string]time.Time
+}
+
+func (p *proxyClients) uploadClient(base *http.Client, host string, lost bool) *http.Client {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if lost {
+		if p.slowUntil == nil {
+			p.slowUntil = make(map[string]time.Time)
+		}
+		p.slowUntil[host] = time.Now().Add(slowUploadTTL)
+	} else if !time.Now().Before(p.slowUntil[host]) {
+		delete(p.slowUntil, host)
+		return base
+	}
+	if client := p.uploads[base]; client != nil {
+		return client
+	}
+	tr, ok := base.Transport.(*http.Transport)
+	if !ok {
+		return base // OpenCode 自有的 HTTP/1.1 传输层
+	}
+	uploadTransport := newTransport(tr.Proxy)
+	uploadTransport.HTTP2.SendPingTimeout = 0
+	client := &http.Client{Transport: uploadTransport, Timeout: base.Timeout, CheckRedirect: base.CheckRedirect, Jar: base.Jar}
+	if p.uploads == nil {
+		p.uploads = make(map[*http.Client]*http.Client)
+	}
+	p.uploads[base] = client
+	return client
 }
 
 // clientFor 返回走这个代理的 HTTP 客户端（按代理地址缓存，复用连接）；空地址返回默认客户端。

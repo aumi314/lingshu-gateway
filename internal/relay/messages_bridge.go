@@ -160,7 +160,6 @@ func (h *Handler) relayMessagesBridge(w *attemptWriter, r *http.Request, c *call
 		c.markFirstByte()
 	}
 	c.log.HTTPStatus, c.log.Status = http.StatusOK, "success"
-	h.Health.Record(route.ChannelID, router.Success)
-	h.Keys.OK(route.KeyID)
+	h.recordSuccess(c, route)
 	return nil
 }

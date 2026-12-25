@@ -92,15 +92,17 @@ func referencedContentTimeout(status int, body []byte) bool {
 }
 
 type health struct {
-	fails int
-	until time.Time
+	version uint64
+	fails   int
+	until   time.Time
 }
 
 // Health 记录每个渠道的连续失败次数和冷却截止时间。
 type Health struct {
-	mu    sync.Mutex
-	state map[int64]*health
-	now   func() time.Time
+	mu          sync.Mutex
+	nextVersion uint64
+	state       map[int64]*health
+	now         func() time.Time
 }
 
 func NewHealth() *Health {
@@ -108,6 +110,23 @@ func NewHealth() *Health {
 }
 
 func (h *Health) Record(channelID int64, o Outcome) {
+	var version uint64
+	if o == Success {
+		version = h.Version(channelID)
+	}
+	h.RecordVersion(channelID, o, version)
+}
+
+func (h *Health) Version(channelID int64) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.state[channelID]; s != nil {
+		return s.version
+	}
+	return 0
+}
+
+func (h *Health) RecordVersion(channelID int64, o Outcome, snapVersion uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.state[channelID]
@@ -117,6 +136,9 @@ func (h *Health) Record(channelID int64, o Outcome) {
 	}
 	switch o {
 	case Success:
+		if s.version != snapVersion {
+			return
+		}
 		s.fails, s.until = 0, time.Time{}
 	case Failure:
 		s.fails++
@@ -126,7 +148,11 @@ func (h *Health) Record(channelID int64, o Outcome) {
 	case Unhealthy:
 		s.fails = FailureThreshold
 		s.until = h.now().Add(CooldownDuration)
+	default:
+		return
 	}
+	h.nextVersion++
+	s.version = h.nextVersion
 }
 
 // Cooling 表示渠道是否在冷却中。
@@ -154,16 +180,19 @@ const (
 )
 
 type keyState struct {
-	until   time.Time
-	invalid bool
-	reason  string
+	version   uint64
+	probeDone chan struct{}
+	until     time.Time
+	invalid   bool
+	reason    string
 }
 
 // KeyHealth 记录每把 key 的冷却和失效状态，只放内存（单实例部署，重启清零）。
 type KeyHealth struct {
-	mu    sync.Mutex
-	state map[int64]*keyState
-	now   func() time.Time
+	mu          sync.Mutex
+	nextVersion uint64
+	state       map[int64]*keyState
+	now         func() time.Time
 }
 
 func NewKeyHealth() *KeyHealth {
@@ -174,7 +203,8 @@ func NewKeyHealth() *KeyHealth {
 func (k *KeyHealth) Fail(id int64, status int, retryAfter time.Duration, reason string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	s := &keyState{reason: reason}
+	k.nextVersion++
+	s := &keyState{reason: reason, version: k.nextVersion}
 	if status == http.StatusTooManyRequests {
 		if retryAfter <= 0 {
 			retryAfter = KeyLimitDefault
@@ -207,9 +237,68 @@ func (k *KeyHealth) MinCooldown(ids []int64) (time.Duration, bool) {
 
 // OK 这把 key 刚成功过：清掉冷却和失效标记。
 func (k *KeyHealth) OK(id int64) {
+	k.OKVersion(id, k.Version(id))
+}
+
+func (k *KeyHealth) Version(id int64) uint64 {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	delete(k.state, id)
+	return k.version(id)
+}
+
+func (k *KeyHealth) version(id int64) uint64 {
+	if s := k.state[id]; s != nil {
+		return s.version
+	}
+	return 0
+}
+
+func (k *KeyHealth) OKVersion(id int64, snapVersion uint64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.version(id) == snapVersion {
+		k.nextVersion++
+		k.state[id] = &keyState{version: k.nextVersion}
+	}
+}
+
+// Ready 表示无需探活即可接手其他请求的健康备选。
+func (k *KeyHealth) Ready(id int64) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	s := k.state[id]
+	return s == nil || !s.invalid && !k.now().Before(s.until)
+}
+
+// TryAcquireProbe 仅串行复查已到期的失效 key。未取得且没有等待通道表示已重新冷却。
+func (k *KeyHealth) TryAcquireProbe(id int64) (release func(passed bool), waitCh <-chan struct{}, acquired bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	s := k.state[id]
+	if s != nil && k.now().Before(s.until) {
+		return nil, nil, false
+	}
+	if s == nil || !s.invalid {
+		return func(bool) {}, nil, true
+	}
+	if s.probeDone != nil {
+		return nil, s.probeDone, false
+	}
+	done := make(chan struct{})
+	s.probeDone = done
+	var once sync.Once
+	return func(passed bool) {
+		once.Do(func() {
+			if passed {
+				k.OKVersion(id, s.version)
+			}
+			// Fail / OKVersion 会换掉整条记录，只释放自己持有的探活位。
+			k.mu.Lock()
+			s.probeDone = nil
+			close(done)
+			k.mu.Unlock()
+		})
+	}, nil, true
 }
 
 // Usable 表示这把 key 现在可以用（没在冷却，失效的也已到复查时间）。

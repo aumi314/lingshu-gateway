@@ -203,6 +203,17 @@ type openCodeRoundTripper struct {
 	transports map[string]*http.Transport
 }
 
+func (t *openCodeRoundTripper) CloseIdleConnections() {
+	if base, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		base.CloseIdleConnections()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, tr := range t.transports {
+		tr.CloseIdleConnections()
+	}
+}
+
 func (t *openCodeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" {
 		return t.base.RoundTrip(req)
