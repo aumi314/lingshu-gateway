@@ -23,6 +23,10 @@ func (s *Server) logConversation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"captured": false})
 		return
 	}
+	if errors.Is(err, store.ErrCaptureTooLarge) {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	if err != nil {
 		writeStoreError(w, err)
 		return

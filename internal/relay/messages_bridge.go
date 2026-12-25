@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/aumi314/lingshu/internal/relay/messagesbridge"
-	"github.com/aumi314/lingshu/internal/relay/usage"
 	"github.com/aumi314/lingshu/internal/router"
 	"github.com/aumi314/lingshu/internal/store"
 )
@@ -40,7 +40,6 @@ func messagesErrorBody(status int, message string) []byte {
 func (h *Handler) relayMessagesBridge(w http.ResponseWriter, r *http.Request, c *call, route store.Route, resp *http.Response, streaming bool, q *messagesbridge.Request) *failure {
 	state := messagesbridge.NewStream("msg_lingshu_"+strings.TrimPrefix(c.log.RequestID, "req_"), q)
 	committed := false
-	rc := http.NewResponseController(w)
 	emit := func(events [][]byte) error {
 		if !streaming || len(events) == 0 {
 			return nil
@@ -59,10 +58,7 @@ func (h *Handler) relayMessagesBridge(w http.ResponseWriter, r *http.Request, c 
 			if err := json.Unmarshal(data, &event); err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Type, data); err != nil {
-				return err
-			}
-			if err := rc.Flush(); err != nil {
+			if err := h.writeEvent(w, fmt.Appendf(nil, "event: %s\ndata: %s\n\n", event.Type, data)); err != nil {
 				return err
 			}
 			c.markFirstByte()
@@ -71,8 +67,8 @@ func (h *Handler) relayMessagesBridge(w http.ResponseWriter, r *http.Request, c 
 	}
 	var streamErr error
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestBody+1))
-		if err != nil || len(raw) > maxRequestBody {
+		raw, err := readResponseBody(resp.Body)
+		if err != nil {
 			return &failure{status: 502, reason: "读取 Responses JSON 失败", msg: "上游响应读取失败或超过大小限制"}
 		}
 		c.tracker.ObserveBody(raw)
@@ -85,12 +81,16 @@ func (h *Handler) relayMessagesBridge(w http.ResponseWriter, r *http.Request, c 
 			}
 		}
 	} else {
-		reader := usage.NewSSEReader(resp.Body)
+		reader := h.upstreamStream(resp.Body)
+		defer reader.Close()
 		for {
 			event, err := reader.Next()
 			if err != nil {
 				streamErr = err
 				break
+			}
+			if len(bytes.TrimSpace(event.Data)) == 0 {
+				continue
 			}
 			c.tracker.ObserveEvent(event.Data)
 			data := event.Data
@@ -131,7 +131,9 @@ func (h *Handler) relayMessagesBridge(w http.ResponseWriter, r *http.Request, c 
 			return &failure{status: 502, reason: message, msg: message}
 		}
 		c.log.Status, c.log.Error = "upstream_error", message
-		_ = emit([][]byte{messagesErrorBody(502, message)})
+		if err := emit([][]byte{messagesErrorBody(502, message)}); err != nil {
+			c.log.Status = "client_cancelled"
+		}
 		return nil
 	}
 	result, err := state.Response()
@@ -141,7 +143,9 @@ func (h *Handler) relayMessagesBridge(w http.ResponseWriter, r *http.Request, c 
 			return &failure{status: 502, reason: err.Error(), msg: err.Error()}
 		}
 		c.log.Status, c.log.Error = "upstream_error", err.Error()
-		_ = emit([][]byte{messagesErrorBody(502, err.Error())})
+		if err := emit([][]byte{messagesErrorBody(502, err.Error())}); err != nil {
+			c.log.Status = "client_cancelled"
+		}
 		return nil
 	}
 	if !streaming {

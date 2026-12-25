@@ -280,7 +280,7 @@ func (c *openCodeCollector) completion() (*openCodeCompletionOut, error) {
 
 // collectOpenCodeChat 读掉上游的流，原地换成非流式的 chat completion。
 // 旧的响应体在这里关掉，调用方拿到的 resp.Body 是可以再读的 JSON。
-func collectOpenCodeChat(resp *http.Response, state *openCodeRequest) error {
+func (h *Handler) collectOpenCodeChat(resp *http.Response, state *openCodeRequest) error {
 	if resp == nil || resp.Body == nil {
 		return errors.New("上游没有返回内容")
 	}
@@ -288,14 +288,23 @@ func collectOpenCodeChat(resp *http.Response, state *openCodeRequest) error {
 	defer old.Close()
 
 	acc := &openCodeCollector{}
-	reader := usage.NewSSEReader(old)
+	reader := h.upstreamStream(old)
+	defer reader.Close()
+	size := 0
 	for {
 		ev, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
+			if errors.Is(err, errStreamIdle) || errors.Is(err, usage.ErrSSEEventTooLarge) {
+				return err
+			}
 			return errors.New("读取上游流失败")
+		}
+		size += len(ev.Data)
+		if size > maxResponseBody {
+			return errResponseTooLarge
 		}
 		if state != nil {
 			// 占位工具被模型调用时这里报错，整次响应作废

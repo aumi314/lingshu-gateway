@@ -126,6 +126,7 @@ func (h *Handler) Probe(ctx context.Context, ch *store.Channel, proto usage.Prot
 		return res
 	}
 	reader := usage.NewSSEReader(resp.Body)
+	defer reader.Close()
 	for {
 		ev, err := reader.Next()
 		if err != nil {
