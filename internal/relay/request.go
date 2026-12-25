@@ -11,14 +11,13 @@ import (
 
 // request 保留客户端请求体的全部字段，只改动网关必须改的部分。解析后不再修改，重试时每次重新生成。
 type request struct {
-	fields             map[string]json.RawMessage
-	body               []byte
-	model              string
-	stream             bool
-	previousResponseID string // responses 协议：接着哪次响应继续
-	effort             string // 客户端要求的推理强度，只用于记日志
-	maxOutput          int64  // 客户端写的最大输出 token 数，0 表示没写；用于预扣
-	premiumTier        string // 客户端要的 OpenAI 高速档位：fast（含旧名 priority）、ultrafast；空表示标准
+	fields      map[string]json.RawMessage
+	body        []byte
+	model       string
+	stream      bool
+	effort      string // 客户端要求的推理强度，只用于记日志
+	maxOutput   int64  // 客户端写的最大输出 token 数，0 表示没写；用于预扣
+	premiumTier string // 客户端要的 OpenAI 高速档位：fast（含旧名 priority）、ultrafast；空表示标准
 }
 
 // premiumTier 归一化 OpenAI 的 service_tier：priority 是 Fast 的旧名（2026-07 改名，两个都收）。
@@ -33,6 +32,17 @@ func premiumTier(tier string) string {
 	return ""
 }
 
+func previousResponseID(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var id string
+	if json.Unmarshal(raw, &id) != nil || id == "" {
+		return "", errors.New("previous_response_id 必须是非空字符串")
+	}
+	return id, nil
+}
+
 func parseRequest(body []byte) (*request, error) {
 	req := &request{body: body}
 	if err := json.Unmarshal(body, &req.fields); err != nil {
@@ -43,9 +53,6 @@ func parseRequest(body []byte) (*request, error) {
 	}
 	if raw, ok := req.fields["stream"]; ok {
 		json.Unmarshal(raw, &req.stream)
-	}
-	if raw, ok := req.fields["previous_response_id"]; ok {
-		json.Unmarshal(raw, &req.previousResponseID)
 	}
 	req.effort = reasoningEffort(req.fields)
 	var tier string

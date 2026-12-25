@@ -6,30 +6,60 @@ import (
 	"time"
 )
 
-func TestClassify(t *testing.T) {
-	cases := []struct {
+func TestClassifyError(t *testing.T) {
+	for _, tc := range []struct {
 		status  int
-		retry   bool
-		outcome Outcome
+		body    string
+		bridged bool
+		want    FailureAction
 	}{
-		{0, true, Failure},
-		{401, true, Unhealthy},
-		{402, true, Unhealthy},
-		{403, true, Unhealthy},
-		{404, true, Failure},
-		{429, true, Failure},
-		{500, true, Failure},
-		{503, true, Failure},
-		{400, false, Neutral},
-		{413, false, Neutral},
-		{422, false, Neutral},
-		{200, false, Success},
-	}
-	for _, c := range cases {
-		retry, outcome := Classify(c.status)
-		if retry != c.retry || outcome != c.outcome {
-			t.Errorf("Classify(%d) = %v, %v，期望 %v, %v", c.status, retry, outcome, c.retry, c.outcome)
+		{401, "", false, RetryKey},
+		{402, "", false, RetryKey},
+		{403, "invalid key", false, RetryKey},
+		{429, "", true, RetryKey},
+		{404, "", false, RetryChannel},
+		{500, "", false, RetryChannel},
+		{503, "", false, RetryChannel},
+		{400, "", false, ReturnError},
+		{413, "", false, ReturnError},
+		{422, "", false, ReturnError},
+		{403, "claude code only", true, SkipChannel},
+		{403, "Blocked by content filter", true, ReturnError},
+		{403, "history_call_conflict", true, ReturnError},
+		{400, `{"error":{"code":"history_call_conflict","type":"invalid_request_error","message":"Upstream could not download the referenced content before its timeout."}}`, true, ReturnError},
+		{403, "invalid_request_error", false, ReturnError},
+		{403, "safety", false, ReturnError},
+		{403, "blocked by moderation", false, ReturnError},
+		{403, "invalid API key for moderation endpoint", false, RetryKey},
+		{503, "moderation service unavailable", false, RetryChannel},
+		{400, `{"error":{"type":"authentication_error","message":"Upstream could not download the referenced content before its timeout."}}`, true, ReturnError},
+	} {
+		if got := ClassifyError(tc.status, []byte(tc.body), tc.bridged); got != tc.want {
+			t.Errorf("%+v: got %d", tc, got)
 		}
+	}
+}
+
+func TestReferencedContentTimeoutClassification(t *testing.T) {
+	const msg = "Upstream could not download the referenced content before its timeout."
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"known", 400, `{"error":{"type":"invalid_request_error","message":"` + msg + `"}}`, true},
+		{"parameter", 400, `{"error":{"type":"invalid_request_error","message":"Invalid timeout parameter"}}`, false},
+		{"wrong type", 400, `{"error":{"type":"authentication_error","message":"` + msg + `"}}`, false},
+		{"plain text", 400, msg, false},
+		{"wrong status", 422, `{"error":{"type":"invalid_request_error","message":"` + msg + `"}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := referencedContentTimeout(tc.status, []byte(tc.body)); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -100,8 +130,5 @@ func TestKeyHealth(t *testing.T) {
 	k.OK(3)
 	if !k.Usable(3) || k.Status(3).State != "ok" {
 		t.Fatal("成功后清掉失效标记")
-	}
-	if !KeyFailure(429) || !KeyFailure(401) || !KeyFailure(402) || !KeyFailure(403) || KeyFailure(500) || KeyFailure(404) || KeyFailure(400) {
-		t.Fatal("只有限流、失效、欠费算 key 自己的问题")
 	}
 }

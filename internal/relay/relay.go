@@ -110,7 +110,7 @@ type call struct {
 	session    string
 	capture    *captureWriter
 	retries    int  // 渠道级失败后最多重试几次（服务分组设置）
-	gotResp    bool // 是否收到了上游的响应头（收到才说明上游开始处理了）
+	gotResp    bool // 当前尝试已收到 <400 的响应头，且未判为失败
 
 	basePrices billing.Prices // 模型基础价，结算时按价格规则换成实际单价
 	rules      []billing.PriceRule
@@ -237,26 +237,35 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	routes = withoutDisabledBridges(routes, c.proto, limits)
-	if len(routes) == 0 {
-		h.rejectNoRoute(w, r.Context(), c, routeGroup, req.model, limits)
-		return
-	}
 	// 同一会话固定用同一把 key（按“灵枢 key + 会话编号”），坏 key 和冷却中的渠道排到后面
 	sticky := strconv.FormatInt(owner.KeyID, 10) + "\x00" + c.session
 	var pinKey int64
-	previousID := req.previousResponseID
-	if previousID == "" {
-		previousID, _ = r.Context().Value(wsPreviousResponseKey{}).(string)
+	previous, _ := r.Context().Value(wsPreviousResponseKey{}).(wsPreviousResponse)
+	if c.proto == usage.Responses {
+		id, err := previousResponseID(req.fields["previous_response_id"])
+		if err != nil {
+			c.reject(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if id != "" {
+			previous = wsPreviousResponse{id: id}
+		}
 	}
-	if c.proto == usage.Responses && previousID != "" {
-		// previous_response_id 引用的状态存在原上游账号里，只能发回原渠道、原来那把 key
-		chID, keyID, err := h.Store.ChannelForResponse(r.Context(), owner.UserID, previousID)
+	if previous.id != "" && !previous.warmup {
+		chID, keyID, err := h.Store.ChannelForResponse(r.Context(), owner.UserID, previous.id)
 		if err != nil {
 			slog.Error("查询原渠道失败", "err", err)
+			c.reject(w, http.StatusInternalServerError, "查询上一轮对话来源失败，请稍后重试")
+			return
 		}
-		if chID != 0 {
-			routes, pinKey = onlyChannel(routes, chID), keyID
+		routes, pinKey = onlyChannel(routes, chID), keyID
+		if pinKey == 0 || len(routes) == 0 {
+			rejectPreviousResponse(w, c)
+			return
 		}
+	} else if len(routes) == 0 {
+		h.rejectNoRoute(w, r.Context(), c, routeGroup, req.model, limits)
+		return
 	}
 	if c.proto == usage.Messages {
 		previous, err := messagesbridge.ReplayResponseID(req.body)
@@ -279,6 +288,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	ordered := h.orderAttempts(routes, sticky, pinKey)
 	if len(ordered) == 0 {
+		if c.proto == usage.Responses {
+			rejectPreviousResponse(w, c)
+			return
+		}
 		c.reject(w, http.StatusServiceUnavailable, "这轮对话接着的上一次响应来自一个现在不可用的渠道或 key，没法继续，请开启新对话")
 		return
 	}
@@ -349,6 +362,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, c *call) {
 		c.log.Reserved = held
 	}
 	h.attemptAll(w, r, c, req, ordered)
+}
+
+func rejectPreviousResponse(w http.ResponseWriter, c *call) {
+	rejectBridge(w, c, &bridge.Error{Code: bridge.CodePreviousNotFound, Field: "previous_response_id", Message: "上一轮对话来源已失效或无法确认原账号，请开启新对话"})
 }
 
 func onlyChannel(routes []store.Route, channelID int64) []store.Route {
@@ -460,7 +477,7 @@ type failure struct {
 	reason string // 写进日志的简短原因
 	msg    string // 没有上游原始响应时，返回给客户端的说明
 
-	bridged403 bool // 桥接请求被渠道按客户端类型拒绝：跳到下一个渠道，不标 key 失效、不占重试
+	action router.FailureAction
 }
 
 func (f *failure) write(w http.ResponseWriter, proto usage.Protocol) {
@@ -518,6 +535,7 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 		return false
 	}
 
+	out := &attemptWriter{ResponseWriter: w}
 	var last *failure
 	var reasons []string
 	keysTried := map[int64]int{}
@@ -535,22 +553,27 @@ func (h *Handler) attemptAll(w http.ResponseWriter, r *http.Request, c *call, re
 		}
 		n++
 		c.useRoute(route, n)
-		f := h.attempt(w, r, c, route, req)
+		f := h.attempt(out, r, c, route, req)
 		if f == nil {
 			return // 已经给客户端写了响应（成功、不该重试的错误），或者用户已经断开
 		}
+		c.gotResp = false
+		if out.committed {
+			c.log.Status, c.log.Error = "upstream_error", f.reason
+			return
+		}
 		last = f
 		reasons = append(reasons, route.ChannelName+": "+f.reason)
-		c.log.FailedChannelIDs = append(c.log.FailedChannelIDs, route.ChannelID)
-		c.log.FailedKeyIDs = append(c.log.FailedKeyIDs, route.KeyID)
-		if f.bridged403 {
+		if f.action == router.SkipChannel {
 			// 这个渠道只认原生客户端，同渠道其他 key 也会被同样的检查挡住：整条渠道跳过。
 			// 不占重试次数——是客户端类型不匹配，不是渠道故障。
 			skip[route.ChannelID] = true
 			slog.Warn("桥接请求被渠道拒绝，换下一个", "request_id", c.log.RequestID, "channel", route.ChannelName, "reason", f.reason)
 			continue
 		}
-		if router.KeyFailure(f.status) {
+		c.log.FailedChannelIDs = append(c.log.FailedChannelIDs, route.ChannelID)
+		c.log.FailedKeyIDs = append(c.log.FailedKeyIDs, route.KeyID)
+		if f.action == router.RetryKey {
 			keysTried[route.ChannelID]++
 			slog.Warn("key 失败，换下一把", "request_id", c.log.RequestID, "channel", route.ChannelName, "key_id", route.KeyID, "reason", f.reason)
 			continue
@@ -609,7 +632,7 @@ func logDiagnostics(items []bridge.Diagnostic) json.RawMessage {
 }
 
 // attempt 向一个渠道发请求。返回 nil 表示响应已经交给客户端（或用户已断开），否则返回可重试的失败。
-func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route store.Route, req *request) *failure {
+func (h *Handler) attempt(w *attemptWriter, r *http.Request, c *call, route store.Route, req *request) *failure {
 	upstream := usage.Protocol(c.log.UpstreamProtocol)
 	c.fastMultiplier = decimal.Zero
 	c.log.ServiceTier = ""
@@ -683,7 +706,8 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 		body, openCode, err = prepareOpenCode(upReq, body, route.KeyID) // 会话按 key 区分：不同账号的会话不混用
 		setUpstreamAuth(upReq.Header, upstream, route.APIKey)
 		if err != nil {
-			return &failure{status: http.StatusBadRequest, reason: "OpenCode 请求格式错误", msg: err.Error()}
+			c.reject(w, http.StatusBadRequest, err.Error())
+			return nil
 		}
 		upReq.Body = io.NopCloser(bytes.NewReader(body))
 		upReq.ContentLength = int64(len(body))
@@ -725,48 +749,40 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 			values[i] = redactKeyText(value, route.APIKey)
 		}
 	}
-	c.gotResp = true
 	c.log.UpstreamHeaderMS = max(int(time.Since(c.start).Milliseconds()), 1)
 
 	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		errBody = redactKey(errBody, route.APIKey) // 有的上游会在报错里回显 key，不能传给用户或写进日志
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err != nil && r.Context().Err() != nil {
+			c.log.Status = "client_cancelled"
+			return nil
+		}
+		raw = redactKey(raw, route.APIKey)
+		action := router.ClassifyError(resp.StatusCode, raw, converted != nil || reverse != nil)
+		body := raw
 		if converted != nil {
-			errBody = responsesErrorBody(resp.StatusCode, upstreamErrorMessage(errBody))
+			body = responsesErrorBody(resp.StatusCode, upstreamErrorMessage(raw))
+			resp.Header.Set("Content-Type", "application/json")
+		} else if reverse != nil {
+			body = messagesErrorBody(resp.StatusCode, upstreamErrorMessage(raw))
 			resp.Header.Set("Content-Type", "application/json")
 		}
-		if reverse != nil {
-			errBody = messagesErrorBody(resp.StatusCode, upstreamErrorMessage(errBody))
-			resp.Header.Set("Content-Type", "application/json")
+		f := &failure{status: resp.StatusCode, header: resp.Header.Clone(), body: body, action: action,
+			reason: fmt.Sprintf("HTTP %d %s", resp.StatusCode, truncate(string(raw), 200))}
+		switch action {
+		case router.ReturnError:
+			c.log.Status, c.log.HTTPStatus, c.log.Error = "upstream_error", resp.StatusCode, truncate(string(raw), 1000)
+			f.write(w, c.proto)
+			return nil
+		case router.RetryKey:
+			h.Keys.Fail(route.KeyID, resp.StatusCode, retryAfter(resp.Header), fmt.Sprintf("HTTP %d %s", resp.StatusCode, truncate(string(raw), 120)))
+		case router.RetryChannel:
+			h.Health.Record(route.ChannelID, router.Failure)
 		}
-		retry, outcome := router.Classify(resp.StatusCode)
-		if referencedContentTimeout(resp.StatusCode, errBody) {
-			retry, outcome = true, router.Failure
-		}
-		if router.KeyFailure(resp.StatusCode) {
-			if resp.StatusCode == http.StatusForbidden && (converted != nil || reverse != nil) {
-				// 桥接请求的 403 是渠道只收某种原生客户端（例如只认 Claude Code），不是这把 key 的问题。
-				// 不标失效、不记渠道健康，交给 attemptAll 整条渠道跳过，免得把正常 key 停 30 分钟。
-				return &failure{status: resp.StatusCode, header: resp.Header.Clone(), body: errBody,
-					reason: fmt.Sprintf("HTTP %d %s", resp.StatusCode, truncate(string(errBody), 200)), bridged403: true}
-			}
-			// 限流、失效、欠费只记在这把 key 上，不拖累整个渠道
-			h.Keys.Fail(route.KeyID, resp.StatusCode, retryAfter(resp.Header), fmt.Sprintf("HTTP %d %s", resp.StatusCode, truncate(string(errBody), 120)))
-		} else {
-			h.Health.Record(route.ChannelID, outcome)
-		}
-		if retry {
-			return &failure{status: resp.StatusCode, header: resp.Header.Clone(), body: errBody,
-				reason: fmt.Sprintf("HTTP %d %s", resp.StatusCode, truncate(string(errBody), 200))}
-		}
-		// 请求本身的问题，换渠道也一样，原样返回
-		copyResponseHeaders(w.Header(), resp.Header)
-		c.log.Status, c.log.HTTPStatus, c.log.Error = "upstream_error", resp.StatusCode, truncate(string(errBody), 1000)
-		w.WriteHeader(resp.StatusCode)
-		w.Write(errBody)
-		return nil
+		return f
 	}
 
+	c.gotResp = true
 	if reverse != nil {
 		return h.relayMessagesBridge(w, r, c, route, resp, req.stream, reverse)
 	}
@@ -784,7 +800,7 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 					h.Health.Record(route.ChannelID, router.Failure)
 					return &failure{status: http.StatusBadGateway, reason: err.Error(), msg: err.Error()}
 				}
-				return h.relayBody(w, c, route, resp)
+				return h.relayBody(w, r, c, route, resp)
 			}
 			return h.relayOpenCodeStream(w, r, c, route, resp, injected, openCode)
 		}
@@ -794,12 +810,16 @@ func (h *Handler) attempt(w http.ResponseWriter, r *http.Request, c *call, route
 		h.Health.Record(route.ChannelID, router.Failure)
 		return &failure{status: http.StatusBadGateway, reason: "OpenCode 未返回流式响应", msg: "OpenCode 未返回预期的流式响应，请重试"}
 	}
-	return h.relayBody(w, c, route, resp)
+	return h.relayBody(w, r, c, route, resp)
 }
 
-func (h *Handler) relayBody(w http.ResponseWriter, c *call, route store.Route, resp *http.Response) *failure {
+func (h *Handler) relayBody(w http.ResponseWriter, r *http.Request, c *call, route store.Route, resp *http.Response) *failure {
 	body, err := readResponseBody(resp.Body)
 	if err != nil {
+		if r.Context().Err() != nil {
+			c.log.Status = "client_cancelled"
+			return nil
+		}
 		h.Health.Record(route.ChannelID, router.Failure)
 		return &failure{status: http.StatusBadGateway, reason: "读取响应失败: " + redactKeyText(err.Error(), route.APIKey), msg: "读取上游响应失败，请稍后重试"}
 	}
@@ -1067,22 +1087,4 @@ func (h *Handler) ServeModels(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
-}
-
-// referencedContentTimeout 仅识别已知的引用内容下载超时，其他 400 保留原分类。
-func referencedContentTimeout(status int, body []byte) bool {
-	if status != http.StatusBadRequest {
-		return false
-	}
-	var payload struct {
-		Error struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &payload) != nil {
-		return false
-	}
-	const message = "Upstream could not download the referenced content before its timeout."
-	return payload.Error.Type == "invalid_request_error" && (payload.Error.Message == message || payload.Error.Message == message+" Check the URL's reachability and lifetime.")
 }

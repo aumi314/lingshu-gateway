@@ -152,3 +152,19 @@ func TestRunContainsProbeParserPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestForbiddenClassification(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{"HTTP 403 policy_blocked", "blocked"},
+		{"HTTP 403 blocked by content filter", "blocked"},
+		{`{"error":{"code":"content_policy_violation"}}`, "blocked"},
+		{"HTTP 403 invalid api key", "refused"},
+		{"HTTP 403 invalid api key, safety_identifier missing", "refused"},
+		{"HTTP 403 insufficient balance", "quota"},
+	} {
+		c := Call{HTTPStatus: 403, Error: tc.message}
+		if got := attemptError(c, true); got != tc.want || policyBlocked(c) != (tc.want == "blocked") {
+			t.Errorf("%q got %s, blocked=%v", tc.message, got, policyBlocked(c))
+		}
+	}
+}

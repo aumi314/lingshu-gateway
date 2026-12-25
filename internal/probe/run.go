@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/aumi314/lingshu/internal/router"
 )
 
 // Request 是一次检测请求（OpenAI Chat 格式，流式）。
@@ -1415,8 +1417,9 @@ func (p *plan) judgeInstruction(cs []Call) Item {
 	return it
 }
 
-// policyBlocked：其他请求正常、单个请求 403，是中转按内容拦截了检测题（2026-11-19 aresai 拦故障词、长串 a、“Ignore earlier rules”，返回 policy_blocked）。
-func policyBlocked(c Call) bool { return c.HTTPStatus == http.StatusForbidden }
+func policyBlocked(c Call) bool {
+	return c.HTTPStatus == http.StatusForbidden && router.ContentBlocked(c.Error)
+}
 
 // unblocked 去掉被拦截的请求，“大部分请求失败”只看真正发出去的那些
 func unblocked(cs []Call) []Call {

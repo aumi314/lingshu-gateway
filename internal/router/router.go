@@ -2,7 +2,10 @@
 package router
 
 import (
+	"encoding/json"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,24 +31,64 @@ const (
 	Unhealthy                // 渠道明显坏了（key 失效、欠费），立刻冷却
 )
 
-// Classify 根据上游 HTTP 状态码决定是否换渠道重试，以及对渠道健康的影响。
-// status 为 0 表示没拿到响应（连不上、超时）。
-func Classify(status int) (retry bool, outcome Outcome) {
+// FailureAction 同时决定下一次尝试的范围和失败统计。非 HTTP 的连接或读流失败默认换渠道。
+type FailureAction int
+
+const (
+	RetryChannel FailureAction = iota
+	RetryKey
+	SkipChannel // 桥接客户端不兼容，跳过整个渠道，不计失败
+	ReturnError // 请求本身的问题，直接按入口协议返回
+)
+
+// ClassifyError 只接收脱敏后的原始上游错误，桥接改写会丢失错误码和类型。
+func ClassifyError(status int, body []byte, bridged bool) FailureAction {
+	msg := strings.ToLower(string(body))
 	switch {
-	case status == 0:
-		return true, Failure
-	case status == http.StatusUnauthorized, status == http.StatusForbidden, status == http.StatusPaymentRequired:
-		return true, Unhealthy
-	case status == http.StatusTooManyRequests, status >= 500:
-		return true, Failure
-	case status == http.StatusNotFound:
-		// 多半是这个渠道上模型名映射不对，换渠道可能就好了
-		return true, Failure
-	case status >= 400:
-		// 400、413、422 等：请求本身的问题（参数错、上下文超长、内容审核），换渠道结果一样
-		return false, Neutral
+	case ContentBlocked(msg), strings.Contains(msg, "history_call_conflict"):
+		return ReturnError
+	case referencedContentTimeout(status, body):
+		return RetryChannel
+	case status == http.StatusForbidden:
+		if strings.Contains(msg, "invalid_request_error") {
+			return ReturnError
+		}
+		if bridged {
+			return SkipChannel
+		}
+		return RetryKey
+	case status == http.StatusUnauthorized, status == http.StatusPaymentRequired, status == http.StatusTooManyRequests:
+		return RetryKey
+	case status == http.StatusNotFound, status >= 500:
+		return RetryChannel
+	default:
+		return ReturnError
 	}
-	return false, Success
+}
+
+// 只认审核拒绝信号，避免把 safety_identifier 等普通参数名当成审核结果。
+var contentBlock = regexp.MustCompile(`(?i)\b(content_policy_violation|policy_blocked|content_filter|blocked by content filter|safety_violation|moderation_blocked)\b` +
+	`|(?:^|"|HTTP 403 )(?:safety|moderation)(?:"|$)|(?:blocked|rejected) by (?:safety|moderation)|safety (?:policy|filter|system)|content policy violation|violates (?:our |the )?content policy|内容审核|安全策略拒绝`)
+
+// ContentBlocked 由模型检测和转发共用。
+func ContentBlocked(message string) bool { return contentBlock.MatchString(message) }
+
+// referencedContentTimeout 仅识别已知的引用内容下载超时，其他 400 保留原分类。
+func referencedContentTimeout(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return false
+	}
+	const message = "Upstream could not download the referenced content before its timeout."
+	return payload.Error.Type == "invalid_request_error" && (payload.Error.Message == message || payload.Error.Message == message+" Check the URL's reachability and lifetime.")
 }
 
 type health struct {
@@ -101,15 +144,6 @@ const (
 	KeyLimitMax       = 10 * time.Minute // Retry-After 的上限：上游给得再长也最多冷却这么久，到点再试
 	KeyInvalidRecheck = 30 * time.Minute // 401 / 402 / 403 标为失效，多久后自动再试一次
 )
-
-// KeyFailure 判断这个上游状态是不是这把 key 自己的问题（限流、失效、欠费）：是的话同渠道换一把 key 重试，不算渠道失败。
-func KeyFailure(status int) bool {
-	switch status {
-	case http.StatusTooManyRequests, http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
-		return true
-	}
-	return false
-}
 
 type keyState struct {
 	until   time.Time

@@ -67,7 +67,7 @@ func upstreamErrorMessage(b []byte) string {
 }
 
 // 转接按原始 Messages 事件取用量；输出侧的 Responses usage 只服务客户端。
-func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c *call, route store.Route, resp *http.Response, streaming bool, q *bridge.Request, compactEndpoint bool) *failure {
+func (h *Handler) relayResponsesBridge(w *attemptWriter, r *http.Request, c *call, route store.Route, resp *http.Response, streaming bool, q *bridge.Request, compactEndpoint bool) *failure {
 	id := "resp_lingshu_" + strings.TrimPrefix(c.log.RequestID, "req_")
 	c.log.UpstreamResponseID = id
 	state := bridge.NewStream(id)
@@ -77,6 +77,10 @@ func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		raw, err := readResponseBody(resp.Body)
 		if err != nil {
+			if r.Context().Err() != nil {
+				c.log.Status = "client_cancelled"
+				return nil
+			}
 			return &failure{status: 502, reason: "读取 Messages JSON 失败", msg: "上游响应读取失败或超过大小限制"}
 		}
 		// 同一状态机处理不遵守 stream:true 的 JSON 上游；保留 JSON 字符串转义。
@@ -89,17 +93,15 @@ func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c
 	}
 	reader := h.upstreamStream(source)
 	defer reader.Close()
-	committed := false
 	emit := func(events [][]byte) error {
 		if !streaming || q.Compact || len(events) == 0 {
 			return nil
 		}
-		if !committed {
+		if !w.committed {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.WriteHeader(http.StatusOK)
 			c.log.HTTPStatus = http.StatusOK
-			committed = true
 		}
 		for _, data := range events {
 			// 事件边界独立编码，JSON 字符串内的反斜杠保持原样。
@@ -131,7 +133,7 @@ func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c
 		events, err := state.Event(data)
 		if err != nil {
 			streamErr = err
-			if committed && len(events) > 0 {
+			if w.committed && len(events) > 0 {
 				if writeErr := emit(events); writeErr != nil {
 					c.log.Status = "client_cancelled"
 					return nil
@@ -139,7 +141,7 @@ func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c
 			}
 			break
 		}
-		if state.Failed() && !committed {
+		if state.Failed() && !w.committed {
 			streamErr = errors.New(upstreamErrorMessage(ev.Data))
 			break
 		}
@@ -164,7 +166,7 @@ func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c
 		}
 		message = string(redactKey([]byte(message), route.APIKey))
 		h.Health.Record(route.ChannelID, router.Failure)
-		if !committed {
+		if !w.committed {
 			return &failure{status: 502, reason: message, msg: message}
 		}
 		c.log.Status, c.log.Error = "upstream_error", message
@@ -179,7 +181,7 @@ func (h *Handler) relayResponsesBridge(w http.ResponseWriter, r *http.Request, c
 	result, err := state.Response()
 	if err != nil {
 		h.Health.Record(route.ChannelID, router.Failure)
-		if !committed {
+		if !w.committed {
 			return &failure{status: 502, reason: err.Error(), msg: err.Error()}
 		}
 		c.log.Status, c.log.Error = "upstream_error", err.Error()

@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -93,9 +94,9 @@ type wsSession struct {
 	writeMu sync.Mutex
 
 	mu     sync.Mutex
-	active *wsGen   // 当前在跑的那次生成，空闲时是 nil
-	keep   []string // 最近几个响应 id，钉在缓存里不被淘汰
-	respID string   // 当前这次生成的响应 id，用来核对 response.cancel
+	active *wsGen               // 当前在跑的那次生成，空闲时是 nil
+	keep   []wsPreviousResponse // 最近几个响应 id，钉在缓存里不被淘汰
+	respID string               // 当前这次生成的响应 id，用来核对 response.cancel
 }
 
 // wsGen 是一次生成的句柄。客户端拿到终态帧马上就会发下一轮，
@@ -103,7 +104,8 @@ type wsSession struct {
 type wsGen struct {
 	cancel context.CancelFunc
 	input  []json.RawMessage // 这次实际发出去的输入，终态时进历史
-	stored bool              // 历史是不是已经记过了
+	warmup bool
+	stored bool // 历史是不是已经记过了
 }
 
 func newWSSession(conn wsConn, upgrade *http.Request, history *wsHistoryStore) *wsSession {
@@ -146,7 +148,9 @@ func (s *wsSession) release() {
 	s.keep = nil
 	s.mu.Unlock()
 	// 这条连接的历史别人也用不上，直接删掉，容量马上还给缓存
-	s.history.remove(keep)
+	for _, prev := range keep {
+		s.history.remove([]string{prev.id})
+	}
 }
 
 // onFrame 处理一帧客户端消息。
@@ -244,7 +248,7 @@ func (s *wsSession) runCreate(ctx context.Context, frame map[string]json.RawMess
 		return
 	}
 
-	if prev != "" {
+	if prev.id != "" {
 		// 上一轮的响应 id 放进 context：桥接层可以拿它把这次请求固定回原来的渠道
 		ctx = context.WithValue(ctx, wsPreviousResponseKey{}, prev)
 	}
@@ -281,6 +285,7 @@ func (s *wsSession) runWarmup(ctx context.Context, frame map[string]json.RawMess
 	// 预热也要能被下一轮的 previous_response_id 指回来：记下这次发出去的输入
 	input, _ := wsDecodeInput(frame["input"])
 	gen.input = input
+	gen.warmup = true
 	s.completeGeneration(gen, id, nil)
 	s.releaseGeneration(gen)
 
@@ -294,7 +299,7 @@ func (s *wsSession) runWarmup(ctx context.Context, frame map[string]json.RawMess
 // buildRequestBody 把一帧变成发给上游的请求体。
 // previous_response_id 在这里展开：网关把上次的输入和输出接到这次输入前面，
 // 再把 previous_response_id 去掉，免得上游把同一段历史算两遍。
-func (s *wsSession) buildRequestBody(frame map[string]json.RawMessage) ([]byte, []json.RawMessage, string, error) {
+func (s *wsSession) buildRequestBody(frame map[string]json.RawMessage) ([]byte, []json.RawMessage, wsPreviousResponse, error) {
 	fields := make(map[string]json.RawMessage, len(frame))
 	for k, v := range frame {
 		fields[k] = v
@@ -307,25 +312,27 @@ func (s *wsSession) buildRequestBody(frame map[string]json.RawMessage) ([]byte, 
 		fields["stream"] = json.RawMessage("true")
 	}
 
-	var prev string
-	if raw, ok := fields["previous_response_id"]; ok {
-		json.Unmarshal(raw, &prev)
-		delete(fields, "previous_response_id")
+	var prev wsPreviousResponse
+	id, err := previousResponseID(fields["previous_response_id"])
+	if err != nil {
+		return nil, nil, prev, err
 	}
+	delete(fields, "previous_response_id")
 
 	input, hasInput := wsDecodeInput(fields["input"])
-	if prev != "" {
+	if id != "" {
 		// 只能引用这条连接自己那几次响应，不能拿别的连接的 id 翻别人的历史
-		if !s.keeps(prev) {
-			return nil, nil, "", &wsRequestError{
+		prev = s.previous(id)
+		if prev.id == "" {
+			return nil, nil, wsPreviousResponse{}, &wsRequestError{
 				errType: "invalid_request_error",
 				code:    wsErrorCodePreviousResponseNotFound,
 				message: "找不到 previous_response_id 指向的那次响应，它不在这条连接的历史里，请开始新的一轮对话",
 			}
 		}
-		prevInput, prevOutput, ok := s.history.get(s.userID, prev)
+		prevInput, prevOutput, ok := s.history.get(s.userID, id)
 		if !ok {
-			return nil, nil, "", &wsRequestError{
+			return nil, nil, wsPreviousResponse{}, &wsRequestError{
 				errType: "invalid_request_error",
 				code:    wsErrorCodePreviousResponseNotFound,
 				message: "找不到 previous_response_id 指向的那次响应，它可能已经过期或被清理了，请开始新的一轮对话",
@@ -343,12 +350,17 @@ func (s *wsSession) buildRequestBody(frame map[string]json.RawMessage) ([]byte, 
 
 	body, err := json.Marshal(fields)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, wsPreviousResponse{}, err
 	}
 	return body, input, prev, nil
 }
 
-// wsPreviousResponseKey 是把上一轮响应 id 放进请求 context 的键，桥接层可以取。
+// 预热和桥接响应共用 ID 前缀，只有连接内的来源记录能区分。
+type wsPreviousResponse struct {
+	id     string
+	warmup bool
+}
+
 type wsPreviousResponseKey struct{}
 
 // newRequest 克隆升级请求当作这次生成的 HTTP 请求：认证头、路径、query 都沿用。
@@ -384,7 +396,7 @@ func (s *wsSession) completeGeneration(gen *wsGen, id string, output []json.RawM
 	gen.stored = true
 	s.mu.Unlock()
 	s.history.put(s.userID, id, gen.input, output)
-	s.keepHistory(id)
+	s.keepHistory(wsPreviousResponse{id: id, warmup: gen.warmup})
 }
 
 // releaseGeneration 把连接让给下一次生成。
@@ -404,50 +416,28 @@ func (s *wsSession) failGeneration(gen *wsGen) {
 	gen.cancel()
 }
 
-// keeps 判断这个响应 id 是不是这条连接自己的。
-func (s *wsSession) keeps(id string) bool {
+func (s *wsSession) previous(id string) wsPreviousResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, k := range s.keep {
-		if k == id {
-			return true
+	for _, prev := range s.keep {
+		if prev.id == id {
+			return prev
 		}
 	}
-	return false
+	return wsPreviousResponse{}
 }
 
-// keepHistory 只保留最近几个响应 id：钉在缓存里不被淘汰，别的交给 LRU。
-func (s *wsSession) keepHistory(id string) {
+// keepHistory 只保留连接最近几次响应的来源，移出的历史立即回收。
+func (s *wsSession) keepHistory(prev wsPreviousResponse) {
 	s.mu.Lock()
-	old := s.keep
-	keep := make([]string, 0, wsHistoryKeepPerConn)
-	for _, k := range s.keep {
-		if k != id {
-			keep = append(keep, k)
-		}
+	defer s.mu.Unlock()
+	s.keep = slices.DeleteFunc(s.keep, func(old wsPreviousResponse) bool { return old.id == prev.id })
+	s.keep = append(s.keep, prev)
+	s.history.pin([]string{prev.id})
+	if len(s.keep) > wsHistoryKeepPerConn {
+		s.history.remove([]string{s.keep[0].id})
+		s.keep = s.keep[1:]
 	}
-	keep = append(keep, id)
-	if len(keep) > wsHistoryKeepPerConn {
-		keep = keep[len(keep)-wsHistoryKeepPerConn:]
-	}
-	s.keep = keep
-	s.mu.Unlock()
-
-	added := make([]string, 0, len(keep))
-	for _, k := range keep {
-		if !containsString(old, k) {
-			added = append(added, k)
-		}
-	}
-	s.history.pin(added)
-	// 掉出最近列表的 id 已经不能被引用了，直接清掉，别让没人用的历史占着容量
-	removed := make([]string, 0, len(old))
-	for _, k := range old {
-		if !containsString(keep, k) {
-			removed = append(removed, k)
-		}
-	}
-	s.history.remove(removed)
 }
 
 // sendFrame 发一帧 JSON。
@@ -578,13 +568,4 @@ func wsDecodeInput(raw json.RawMessage) ([]json.RawMessage, bool) {
 // newWSResponseID 生成网关自己造的响应 id。
 func newWSResponseID() string {
 	return "resp_lingshu_" + strings.ToLower(rand.Text())
-}
-
-func containsString(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
 }
