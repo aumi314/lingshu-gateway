@@ -846,10 +846,7 @@ func (h *Handler) relayOpenCodeStream(w http.ResponseWriter, r *http.Request, c 
 	ev := first
 	for {
 		if !(injected && usage.IsUsageOnlyChatChunk(ev.Data)) { // 客户端没要 usage、是网关替它要的，不转发
-			// Chat 的 error 对象也可能出现在 HTTP 200 的流中。
-			if c.tracker.Failed || bytes.Contains(ev.Raw, []byte("error")) {
-				ev.Raw = redactKey(ev.Raw, route.APIKey)
-			}
+			ev.Raw = redactKey(ev.Raw, route.APIKey)
 			if _, err := w.Write(ev.Raw); err != nil {
 				c.log.Status = "client_cancelled"
 				return nil

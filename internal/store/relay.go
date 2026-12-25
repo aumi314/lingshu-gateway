@@ -360,10 +360,11 @@ func cleanDiagnostics(raw json.RawMessage) json.RawMessage {
 		if err := dec.Decode(&item); err != nil || item == nil {
 			return invalid()
 		}
+		cleaned := make(map[string]string, len(item))
 		for key, value := range item {
-			item[key] = cleanLogText(value)
+			cleaned[cleanLogText(key)] = cleanLogText(value)
 		}
-		b, err := json.Marshal(item)
+		b, err := json.Marshal(cleaned)
 		if err != nil {
 			return invalid()
 		}
